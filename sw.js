@@ -1,14 +1,17 @@
 // 오프라인용 서비스 워커: 앱 파일과 CDN 라이브러리를 보관
-const SHELL = 'nangdok-shell-v1';
+const VERSION = '0.2.0';
+const SHELL = 'nangdok-shell-' + VERSION;
 const LIB = 'nangdok-lib-v1';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'parsers.js', 'textproc.js', 'engine.js', 'store.js',
   'tts-worker.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)));
 });
+// 앱에서 "업데이트"를 누르면 새 버전으로 바꾼다
+self.addEventListener('message', e => { if (e.data === 'skip') self.skipWaiting(); });
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('nangdok-') && ![SHELL, LIB, 'nangdok-model-v1'].includes(k)).map(k => caches.delete(k))))
+  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('nangdok-shell-') && k !== SHELL).map(k => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', e => {

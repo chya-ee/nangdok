@@ -1,14 +1,20 @@
 // IndexedDB: 문서와 생성된 음성 보관
-const DB = 'nangdok', VER = 1;
+const DB = 'nangdok', VER = 2;
 let dbp = null;
 function db() {
   if (!dbp) dbp = new Promise((ok, fail) => {
     const r = indexedDB.open(DB, VER);
-    r.onupgradeneeded = () => {
+    r.onupgradeneeded = e => {
       const d = r.result;
-      d.createObjectStore('docs', { keyPath: 'id' });
-      const a = d.createObjectStore('audio', { keyPath: 'key' });
-      a.createIndex('doc', 'docId');
+      if (e.oldVersion < 1) {
+        d.createObjectStore('docs', { keyPath: 'id' });
+        const a = d.createObjectStore('audio', { keyPath: 'key' });
+        a.createIndex('doc', 'docId');
+      }
+      if (e.oldVersion < 2) {
+        const m = d.createObjectStore('memos', { keyPath: 'id' });
+        m.createIndex('doc', 'docId');
+      }
     };
     r.onsuccess = () => ok(r.result);
     r.onerror = () => fail(r.error);
@@ -29,7 +35,11 @@ export const allDocs = () => tx('docs', 'readonly', s => req(s.getAll()));
 export async function deleteDoc(id) {
   await tx('docs', 'readwrite', s => req(s.delete(id)));
   await clearAudio(id);
+  await tx('memos', 'readwrite', async s => { for (const k of await req(s.index('doc').getAllKeys(id))) s.delete(k); });
 }
+export const putMemo = rec => tx('memos', 'readwrite', s => req(s.put(rec)));
+export const getMemo = id => tx('memos', 'readonly', s => req(s.get(id)));
+export const deleteMemo = id => tx('memos', 'readwrite', s => req(s.delete(id)));
 export const getAudio = key => tx('audio', 'readonly', s => req(s.get(key)));
 export const putAudio = rec => tx('audio', 'readwrite', s => req(s.put(rec)));
 export async function clearAudio(docId) {

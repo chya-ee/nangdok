@@ -1,6 +1,6 @@
 // 낭독 — 논문을 소리 내어 읽어 주는 웹앱
-import { parseFile, parseText } from './parsers.js';
-import { prepareBlock, chunkForSynth, DEFAULT_FILTERS } from './textproc.js';
+import { parseFile, parseText, getPdfjs, pdfOpts, loadScript, getZip, LIBS } from './parsers.js';
+import { prepareBlock, chunkForSynth, DEFAULT_FILTERS, matterSkips, noteRefs, noteNumber, noteBody } from './textproc.js';
 import { encodeWav } from './engine.js';
 import * as store from './store.js';
 
@@ -8,6 +8,7 @@ const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const parseXml = s => new DOMParser().parseFromString(s, 'application/xml');
 const ENGINE_VER = 'st3-v1';
+export const APP_VERSION = '0.2.0';
 const VOICE_NAMES = { F1: '여성 1', F2: '여성 2', F3: '여성 3', F4: '여성 4', F5: '여성 5', M1: '남성 1', M2: '남성 2', M3: '남성 3', M4: '남성 4', M5: '남성 5' };
 const RATES = [0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.75, 2.0];
 
@@ -97,7 +98,8 @@ async function addFile(file) {
     const parsed = await parseFile(file, parseXml);
     if (!parsed.blocks.length) throw new Error(parsed.kind === 'pdf'
       ? '글자를 찾지 못했습니다. 스캔한 PDF는 아직 지원하지 않습니다.' : '본문을 찾지 못했습니다.');
-    const doc = { id: Date.now().toString(36), ...parsed, added: Date.now(), pos: { block: 0, sent: 0 } };
+    const doc = { id: Date.now().toString(36), ...parsed, added: Date.now(), pos: { block: 0, sent: 0 }, marks: {} };
+    if (parsed.kind === 'pdf' || parsed.kind === 'docx') doc.file = file;   // 원본 보기용
     await store.putDoc(doc);
     toast('');
     openDoc(doc.id);
@@ -119,49 +121,85 @@ async function addPasted(title, text) {
 let doc = null, plan = [];
 let cur = { block: 0, sent: 0 };
 
+let noteMap = new Map();
+const textOf = sent => sent.parts.map(p => p.t).join('');
+
 function buildPlan() {
   const f = settings.filters;
   const opts = { noteMarks: doc.kind === 'pdf' };
-  plan = [];
+  const mode = settings.noteMode;   // skip | inline | after | tap
+  // 각주 모음: 번호 → 본문, 번호 없는 각주는 문단별로
+  noteMap = new Map();
+  const loose = new Map();
   doc.blocks.forEach((b, src) => {
-    let item;
-    if (b.type === 'table') {
-      const text = b.text.replace(/ \| /g, ', ').replace(/ \/ /g, '. ');
-      item = settings.tableMode === 'read'
-        ? { type: 'table', src, sentences: prepareBlock({ text }, { ...f, numeric: false }, opts) }
-        : { type: 'table', src, sentences: [{ parts: [{ t: '[표] ' + b.text, skip: true }], runs: [] }] };
-    } else if (b.type === 'note') {
-      item = settings.noteMode === 'after'
-        ? { type: 'note', src, sentences: prepareBlock({ text: '각주. ' + b.text }, f, opts) }
-        : { type: 'note', src, sentences: [{ parts: [{ t: b.text, skip: true }], runs: [] }] };
-    } else {
-      item = { type: b.type, src, sentences: prepareBlock(b, f, opts) };
+    const all = [...(b.notes || []), ...(b.type === 'note' ? [b.text] : [])];
+    for (const n of all) {
+      const k = noteNumber(n);
+      if (k != null) { if (!noteMap.has(k)) noteMap.set(k, noteBody(n)); }
+      else { if (!loose.has(src)) loose.set(src, []); loose.get(src).push(n); }
     }
-    plan.push(item);
-    if (b.notes?.length && b.type !== 'note') {
-      for (const n of b.notes) {
-        plan.push(settings.noteMode === 'after'
-          ? { type: 'note', src, sentences: prepareBlock({ text: '각주. ' + n }, f, opts) }
-          : { type: 'note', src, hiddenNote: true, sentences: [{ parts: [{ t: n, skip: true }], runs: [] }] });
+  });
+  const noteSents = (n, body) => prepareBlock({ text: (n !== '' ? `각주 ${n}. ` : '각주. ') + body }, f, opts).map(s => ({ ...s, note: n === '' ? true : n }));
+  const muted = (b, src, extra = {}) => ({ type: b.type === 'h' ? 'h' : b.type === 'table' ? 'table' : 'p', src, page: b.page, sentences: [{ parts: [{ t: b.text, skip: true }], runs: [] }], ...extra });
+
+  plan = [];
+  const matter = f.matter ? matterSkips(doc.blocks) : new Set();
+  doc.blocks.forEach((b, src) => {
+    if (matter.has(src)) { plan.push(muted(b, src, { matter: true })); return; }
+    if (b.type === 'table') {
+      if (settings.tableMode !== 'read') { const m = muted(b, src); m.sentences[0].parts[0].t = '[표] ' + b.text; plan.push(m); return; }
+      plan.push({ type: 'table', src, page: b.page, sentences: prepareBlock({ text: b.text.replace(/ \| /g, ', ').replace(/ \/ /g, '. ') }, { ...f, numeric: false }, opts) });
+      return;
+    }
+    if (b.type === 'note') {            // 문단에 붙지 않은 각주(PDF 첫 쪽 등)
+      if (mode === 'after' && noteNumber(b.text) == null) plan.push({ type: 'note', src, page: b.page, sentences: noteSents('', b.text) });
+      else plan.push(muted(b, src, { type: 'note', hiddenNote: true }));
+      return;
+    }
+    let sentences = prepareBlock(b, f, opts);
+    if (mode === 'inline') {
+      const out = [];
+      for (const s of sentences) {
+        out.push(s);
+        for (const n of noteRefs(textOf(s))) if (noteMap.has(n)) out.push(...noteSents(n, noteMap.get(n)));
       }
+      sentences = out;
+    }
+    plan.push({ type: b.type, src, page: b.page, sentences });
+    if (mode === 'after') {
+      const refs = [...new Set(sentences.flatMap(s => noteRefs(textOf(s))))].filter(n => noteMap.has(n));
+      const list = [...refs.map(n => [n, noteMap.get(n)]), ...(loose.get(src) || []).map(t => ['', t])];
+      for (const [n, body] of list) plan.push({ type: 'note', src, page: b.page, sentences: noteSents(n, body) });
     }
   });
 }
 const speakable = i => plan[i] && plan[i].sentences.some(s => s.runs.length);
 
+// 형광펜·메모 키: 원문 블록 번호 + 문장 내용
+const markKey = (i, si) => { const it = plan[i], s = it && it.sentences[si]; return s && !s.note ? `${it.src}:${hash(textOf(s))}` : null; };
+
 function renderDoc() {
   const box = $('#content');
   box.innerHTML = '';
   box.style.fontSize = settings.fontSize + 'px';
+  const marks = doc.marks || {};
   plan.forEach((it, i) => {
     const el = document.createElement(it.type === 'h' ? 'h3' : 'p');
     el.className = 'blk ' + it.type + (speakable(i) ? '' : ' mute') + (it.hiddenNote ? ' hidden-note' : '');
     el.dataset.i = i;
     it.sentences.forEach((s, si) => {
       const sp = document.createElement('span');
-      sp.className = 'sent'; sp.dataset.i = i; sp.dataset.s = si;
+      sp.className = 'sent' + (s.note ? ' inline-note' : '');
+      sp.dataset.i = i; sp.dataset.s = si;
+      const k = markKey(i, si);
+      if (k && marks[k]) { if (marks[k].hl) sp.classList.add('marked'); if (marks[k].memo || marks[k].voices?.length) sp.classList.add('has-memo'); }
       for (const p of s.parts) {
-        if (p.skip) { const k = document.createElement('span'); k.className = 'skip'; k.textContent = p.t; sp.appendChild(k); }
+        if (p.skip && /^[⁽]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+[⁾)]?$/.test(p.t) && noteRefs(p.t).some(n => noteMap.has(n))) {
+          const b = document.createElement('button');
+          b.className = 'fn'; b.textContent = p.t; b.dataset.n = noteRefs(p.t)[0];
+          b.setAttribute('aria-label', `각주 ${b.dataset.n}`);
+          sp.appendChild(b);
+        } else if (p.skip) { const k2 = document.createElement('span'); k2.className = 'skip'; k2.textContent = p.t; sp.appendChild(k2); }
         else sp.appendChild(document.createTextNode(p.t));
       }
       el.appendChild(sp);
@@ -293,12 +331,14 @@ async function play(fromBlock = cur.block, fromSent = cur.sent) {
   catch (e) { console.error(e); toast('음성 생성 실패: ' + e.message, 5000); stop(); return; }
   if (my !== token) return;
   setStatus('');
+  internalPause = true;
   if (url) URL.revokeObjectURL(url);
   url = URL.createObjectURL(rec.blob);
   audio.src = url;
   audio.playbackRate = settings.rate;
   audio.preservesPitch = true;
-  try { await audio.play(); } catch (e) { if (my === token) { playing = false; renderPlayBtn(); } return; }
+  try { await audio.play(); } catch (e) { internalPause = false; if (my === token) { playing = false; renderPlayBtn(); } return; }
+  internalPause = false;
   // 다음 문장들을 미리 만든다
   (async () => { for (const [k, j] of upcoming(i, si, 6)) { if (my !== token) break; await unitAudio(k, j).catch(() => {}); } })();
 }
@@ -309,11 +349,27 @@ audio.addEventListener('ended', () => {
   play(cur.block, cur.sent + 1);
 });
 audio.addEventListener('playing', () => setStatus(''));
+// 전화·다른 앱 소리 등으로 시스템이 멈춘 경우: 재생 상태를 맞추고 알림
+let internalPause = false, retried = false;
+audio.addEventListener('pause', () => {
+  if (internalPause || !playing || audio.ended || !audio.paused) return;
+  playing = false; token++;
+  renderPlayBtn(); savePos();
+  setStatus('일시정지됨 — 다른 소리나 전화 때문에 멈췄습니다');
+});
+audio.addEventListener('error', () => {
+  if (!playing || retried) return;
+  retried = true;
+  setTimeout(() => { retried = false; }, 5000);
+  play(cur.block, cur.sent);
+});
 audio.addEventListener('waiting', () => setStatus('불러오는 중…'));
 
 function pause() {
   playing = false; token++;
+  internalPause = true;
   audio.pause();
+  internalPause = false;
   if ('speechSynthesis' in window) speechSynthesis.cancel();
   renderPlayBtn(); savePos();
 }
@@ -458,6 +514,7 @@ function openSettings() {
   $('#setTable').value = settings.tableMode;
   for (const k of Object.keys(DEFAULT_FILTERS)) { const c = $('#f_' + k); if (c) c.checked = !!f[k]; }
   $('#prebuildRow').hidden = !doc || $('#reader').hidden;
+  $('#appVersion').textContent = '낭독 v' + APP_VERSION;
   $('#settings').showModal();
 }
 function readSettings() {
@@ -489,6 +546,319 @@ async function previewVoice() {
     const p = new Audio(u); p.play(); p.onended = () => URL.revokeObjectURL(u);
     toast('');
   } catch (e) { toast('미리듣기 실패: ' + e.message); }
+}
+
+/* ---------- 각주 터치 ---------- */
+let noteShown = null;
+function showNote(n) {
+  noteShown = n;
+  $('#noteNum').textContent = `각주 ${n}`;
+  $('#noteText').textContent = noteMap.get(n) || '';
+  $('#noteDlg').showModal();
+}
+// 지금 읽던 곳을 잠깐 멈추고 짧은 글을 읽은 뒤 이어서 읽는다
+async function speakAside(text) {
+  const resume = playing;
+  pause();
+  const sents = prepareBlock({ text }, settings.filters, {});
+  try {
+    if (useSupertonic()) {
+      const pieces = [];
+      for (const s of sents) for (const r of s.runs) for (const c of chunkForSynth(r.text, r.lang)) {
+        const o = await synth(c, r.lang); pieces.push(o.wav, new Float32Array(Math.round(o.sr * 0.25)));
+      }
+      const all = new Float32Array(pieces.reduce((a, x) => a + x.length, 0));
+      let o = 0; for (const x of pieces) { all.set(x, o); o += x.length; }
+      const u = URL.createObjectURL(new Blob([encodeWav(all, 44100)], { type: 'audio/wav' }));
+      const a = new Audio(u); a.playbackRate = settings.rate;
+      await new Promise(ok => { a.onended = ok; a.onerror = ok; a.play().catch(ok); });
+      URL.revokeObjectURL(u);
+    } else if ('speechSynthesis' in window) {
+      for (const s of sents) for (const r of s.runs) await new Promise(ok => {
+        const u = new SpeechSynthesisUtterance(r.text); u.lang = r.lang === 'en' ? 'en-US' : 'ko-KR'; u.rate = settings.rate;
+        const v = pickVoice(r.lang); if (v) u.voice = v; u.onend = ok; u.onerror = ok; speechSynthesis.speak(u);
+      });
+    }
+  } catch (e) { toast('읽기 실패: ' + e.message); }
+  if (resume) play(cur.block, cur.sent);
+}
+
+/* ---------- 형광펜·메모 ---------- */
+function markAt(i, si, create = false) {
+  const k = markKey(i, si);
+  if (!k) return null;
+  doc.marks = doc.marks || {};
+  if (!doc.marks[k] && create) {
+    const it = plan[i];
+    doc.marks[k] = { src: it.src, page: it.page, text: textOf(it.sentences[si]), hl: false, memo: '', voices: [], t: Date.now() };
+  }
+  return doc.marks[k] || null;
+}
+function cleanupMark(i, si) {
+  const k = markKey(i, si), m = k && doc.marks[k];
+  if (m && !m.hl && !m.memo && !m.voices.length) delete doc.marks[k];
+}
+function refreshSentence(i, si) {
+  const el = document.querySelector(`.sent[data-i="${i}"][data-s="${si}"]`);
+  const m = markAt(i, si);
+  if (!el) return;
+  el.classList.toggle('marked', !!m?.hl);
+  el.classList.toggle('has-memo', !!(m && (m.memo || m.voices.length)));
+}
+function toggleHighlight(i = cur.block, si = cur.sent) {
+  const m = markAt(i, si, true);
+  if (!m) return;
+  m.hl = !m.hl;
+  cleanupMark(i, si);
+  refreshSentence(i, si);
+  store.putDoc(doc);
+  toast(m.hl ? '형광펜을 칠했습니다.' : '형광펜을 지웠습니다.', 1200);
+}
+
+let memoTarget = null, recorder = null, recChunks = [], recStart = 0;
+async function openMemo(i = cur.block, si = cur.sent) {
+  if (!markKey(i, si)) return;
+  memoTarget = [i, si];
+  const m = markAt(i, si) || { memo: '', voices: [] };
+  $('#memoSent').textContent = textOf(plan[i].sentences[si]);
+  $('#memoText').value = m.memo || '';
+  renderVoiceList(m.voices || []);
+  $('#recBtn').textContent = '● 음성 메모 녹음';
+  $('#memoDlg').showModal();
+}
+async function renderVoiceList(ids) {
+  const ul = $('#voiceList');
+  ul.innerHTML = '';
+  for (const id of ids) {
+    const rec = await store.getMemo(id);
+    if (!rec) continue;
+    const li = document.createElement('li');
+    li.innerHTML = `<button class="ghost small">▶ ${fmtTime(rec.dur)}</button> <button class="ghost small danger">지우기</button>`;
+    li.children[0].onclick = e => { e.preventDefault(); const u = URL.createObjectURL(rec.blob); const a = new Audio(u); a.onended = () => URL.revokeObjectURL(u); a.play(); };
+    li.children[1].onclick = async e => {
+      e.preventDefault();
+      await store.deleteMemo(id);
+      const m = markAt(...memoTarget); m.voices = m.voices.filter(v => v !== id);
+      store.putDoc(doc); renderVoiceList(m.voices); refreshSentence(...memoTarget);
+    };
+    ul.appendChild(li);
+  }
+}
+const fmtTime = s => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
+async function toggleRecord() {
+  if (recorder) { recorder.stop(); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const wasPlaying = playing; if (wasPlaying) pause();
+    recChunks = [];
+    recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = e => e.data.size && recChunks.push(e.data);
+    recorder.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      const blob = new Blob(recChunks, { type: recorder.mimeType || 'audio/webm' });
+      recorder = null;
+      $('#recBtn').textContent = '● 음성 메모 녹음';
+      const id = doc.id + ':' + Date.now().toString(36);
+      await store.putMemo({ id, docId: doc.id, blob, dur: (Date.now() - recStart) / 1000 });
+      const m = markAt(...memoTarget, true); m.voices.push(id);
+      await store.putDoc(doc); renderVoiceList(m.voices); refreshSentence(...memoTarget);
+    };
+    recStart = Date.now();
+    recorder.start();
+    $('#recBtn').textContent = '■ 녹음 멈추기';
+  } catch (e) { toast('마이크를 쓸 수 없습니다: ' + e.message, 4000); }
+}
+function saveMemo() {
+  if (!memoTarget) return;
+  if (recorder) recorder.stop();
+  const m = markAt(...memoTarget, true);
+  m.memo = $('#memoText').value.trim();
+  cleanupMark(...memoTarget);
+  refreshSentence(...memoTarget);
+  store.putDoc(doc);
+}
+
+/* ---------- 노트(형광펜·메모 모아 보기) ---------- */
+function sortedMarks() {
+  return Object.entries(doc.marks || {}).sort((a, b) => a[1].src - b[1].src || a[1].t - b[1].t);
+}
+function openNotes() {
+  const ul = $('#notesList');
+  ul.innerHTML = '';
+  const list = sortedMarks();
+  $('#notesEmpty').hidden = list.length > 0;
+  for (const [k, m] of list) {
+    const li = document.createElement('li');
+    li.className = m.hl ? 'marked-item' : '';
+    const q = document.createElement('blockquote'); q.textContent = m.text; li.appendChild(q);
+    if (m.memo) { const p = document.createElement('p'); p.className = 'memo'; p.textContent = m.memo; li.appendChild(p); }
+    const meta = document.createElement('p'); meta.className = 'hint';
+    meta.textContent = [m.page != null ? `${m.page + 1}쪽` : '', m.voices?.length ? `음성 메모 ${m.voices.length}개` : ''].filter(Boolean).join(' · ');
+    li.appendChild(meta);
+    li.onclick = () => {
+      const i = plan.findIndex((it, idx) => it.sentences.some((s, si) => markKey(idx, si) === k));
+      if (i < 0) return;
+      const si = plan[i].sentences.findIndex((s, j) => markKey(i, j) === k);
+      $('#notesDlg').close();
+      cur = { block: i, sent: si }; highlight(i, si, true); savePos();
+      openMemo(i, si);
+    };
+    ul.appendChild(li);
+  }
+  $('#notesDlg').showModal();
+}
+function toMarkdown() {
+  const list = sortedMarks();
+  const d = new Date();
+  const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  let md = `# ${doc.title}\n\n- 내보낸 날짜: ${date}\n- 형광펜 ${list.filter(([, m]) => m.hl).length}개 · 메모 ${list.filter(([, m]) => m.memo || m.voices?.length).length}개\n\n## 형광펜과 메모\n\n`;
+  for (const [, m] of list) {
+    md += `> ${m.text.replace(/\n/g, ' ')}\n`;
+    if (m.page != null) md += `> — ${m.page + 1}쪽\n`;
+    md += '\n';
+    if (m.memo) md += `${m.memo}\n\n`;
+    if (m.voices?.length) md += `*(음성 메모 ${m.voices.length}개 — 낭독 앱에서 들을 수 있음)*\n\n`;
+    md += '---\n\n';
+  }
+  return md;
+}
+async function saveFile(blob, name) {
+  const file = new File([blob], name, { type: blob.type });
+  if (navigator.canShare && navigator.canShare({ files: [file] }) && /iPhone|iPad|Android/i.test(navigator.userAgent)) {
+    try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const u = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 10000);
+}
+const safeName = t => t.replace(/[\\/:*?"<>|#&']/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || '낭독';
+
+/* ---------- 원본 보기 ---------- */
+let orig = { pdf: null, page: 0, crop: true, rendering: false };
+async function openOriginal() {
+  if (!doc.file) { toast(doc.kind === 'pdf' || doc.kind === 'docx' ? '이 문서는 원본이 저장되어 있지 않습니다. 목록에서 지우고 다시 열면 원본 보기를 쓸 수 있습니다.' : '원본 보기는 PDF와 DOCX만 지원합니다.', 5000); return; }
+  $('#origView').hidden = false;
+  document.body.classList.add('orig-open');
+  const box = $('#origPages');
+  box.innerHTML = '<p class="hint">원본을 여는 중…</p>';
+  try {
+    if (doc.kind === 'pdf') {
+      $('#origPdfBar').hidden = false;
+      const pdfjs = await getPdfjs();
+      orig.task = pdfjs.getDocument(pdfOpts(await doc.file.arrayBuffer()));
+      orig.pdf = await orig.task.promise;
+      orig.page = plan[cur.block]?.page ?? 0;
+      await renderOrigPage();
+    } else {
+      $('#origPdfBar').hidden = true;
+      await getZip();
+      if (!globalThis.docx) await loadScript(LIBS.docxPreview);
+      box.innerHTML = '';
+      await globalThis.docx.renderAsync(doc.file, box, null, { inWrapper: false, ignoreWidth: true, ignoreHeight: true });
+    }
+  } catch (e) { box.innerHTML = ''; toast('원본을 열 수 없습니다: ' + e.message, 5000); }
+}
+function closeOriginal() {
+  $('#origView').hidden = true;
+  document.body.classList.remove('orig-open');
+  $('#origPages').innerHTML = '';
+  try { orig.task?.destroy(); } catch {}
+  orig.pdf = null; orig.task = null;
+}
+async function renderOrigPage() {
+  if (!orig.pdf || orig.rendering) return;
+  orig.rendering = true;
+  try {
+    const n = Math.max(0, Math.min(orig.pdf.numPages - 1, orig.page));
+    orig.page = n;
+    $('#origPageNo').textContent = `${n + 1} / ${orig.pdf.numPages}`;
+    const page = await orig.pdf.getPage(n + 1);
+    const base = page.getViewport({ scale: 1 });
+    // 여백 자르기: 글자가 있는 영역만
+    let box = [0, 0, base.width, base.height];
+    if (orig.crop) {
+      const tc = await page.getTextContent();
+      const xs = [], ys = [];
+      for (const it of tc.items) {
+        if (!it.str.trim()) continue;
+        const [x, y] = base.convertToViewportPoint(it.transform[4], it.transform[5]);
+        const h = Math.abs(it.transform[3]) * 1.2;
+        xs.push(x, x + it.width); ys.push(y - h, y + h * 0.3);
+      }
+      if (xs.length) {
+        const pad = 10;
+        box = [Math.max(0, Math.min(...xs) - pad), Math.max(0, Math.min(...ys) - pad), Math.min(base.width, Math.max(...xs) + pad), Math.min(base.height, Math.max(...ys) + pad)];
+      }
+    }
+    const holder = $('#origPages');
+    const cssW = Math.min(holder.clientWidth || window.innerWidth, 900);
+    const scale = cssW / (box[2] - box[0]);
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const vp = page.getViewport({ scale: scale * dpr });
+    const full = document.createElement('canvas');
+    full.width = Math.ceil(vp.width); full.height = Math.ceil(vp.height);
+    await page.render({ canvasContext: full.getContext('2d'), viewport: vp }).promise;
+    const c = document.createElement('canvas');
+    const sx = box[0] * scale * dpr, sy = box[1] * scale * dpr;
+    c.width = Math.ceil((box[2] - box[0]) * scale * dpr); c.height = Math.ceil((box[3] - box[1]) * scale * dpr);
+    c.getContext('2d').drawImage(full, sx, sy, c.width, c.height, 0, 0, c.width, c.height);
+    c.style.width = (c.width / dpr) + 'px';
+    holder.innerHTML = ''; holder.appendChild(c);
+    holder.scrollTop = 0;
+  } finally { orig.rendering = false; }
+}
+
+/* ---------- MP3 내보내기 ---------- */
+let exporting = false;
+async function exportMp3() {
+  if (!useSupertonic()) { toast('먼저 설정에서 음성 모델을 받아 주세요.'); return; }
+  if (exporting) { exporting = false; return; }
+  exporting = true;
+  const btn = $('#mp3Btn'), state = $('#prebuildState');
+  btn.textContent = 'MP3 만들기 멈춤';
+  try {
+    if (!globalThis.lamejs) await loadScript(LIBS.lame);
+    const units = [];
+    for (let u = nextUnit(0, 0); u; u = nextUnit(u[0], u[1] + 1)) units.push(u);
+    const enc = new lamejs.Mp3Encoder(1, 22050, 64);
+    const out = [];
+    for (let k = 0; k < units.length; k++) {
+      if (!exporting) throw new Error('멈췄습니다');
+      const rec = await unitAudio(...units[k]);
+      const pcm = new Int16Array((await rec.blob.arrayBuffer()).slice(44));
+      for (let o = 0; o < pcm.length; o += 1152) {
+        const mp3 = enc.encodeBuffer(pcm.subarray(o, o + 1152));
+        if (mp3.length) out.push(new Uint8Array(mp3));
+      }
+      state.textContent = `MP3 만드는 중 ${k + 1}/${units.length} 문장`;
+      if (k % 20 === 0) await new Promise(r => setTimeout(r));
+    }
+    const end = enc.flush(); if (end.length) out.push(new Uint8Array(end));
+    await saveFile(new Blob(out, { type: 'audio/mpeg' }), safeName(doc.title) + '.mp3');
+    state.textContent = 'MP3를 만들었습니다.';
+  } catch (e) { state.textContent = 'MP3 만들기: ' + e.message; }
+  exporting = false;
+  btn.textContent = 'MP3로 내보내기';
+}
+
+/* ---------- 앱 업데이트 ---------- */
+function setupUpdates() {
+  if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(reg => {
+    const offer = w => {
+      $('#updateBar').hidden = false;
+      $('#updateBtn').onclick = () => w.postMessage('skip');
+    };
+    if (reg.waiting && navigator.serviceWorker.controller) offer(reg.waiting);
+    reg.addEventListener('updatefound', () => {
+      const w = reg.installing;
+      w?.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) offer(w); });
+    });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+    $('#checkUpdate').onclick = e => { e.preventDefault(); reg.update().then(() => { if (!reg.waiting && !reg.installing) toast('최신 버전입니다.'); }).catch(() => toast('업데이트를 확인하지 못했습니다.')); };
+  }).catch(() => {});
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloaded) { reloaded = true; location.reload(); } });
 }
 
 /* ---------- 이벤트 연결 ---------- */
@@ -535,7 +905,39 @@ function wire() {
   };
   $('#fontDown').onclick = () => { settings.fontSize = Math.max(14, settings.fontSize - 1); $('#content').style.fontSize = settings.fontSize + 'px'; saveSettings(); };
   $('#fontUp').onclick = () => { settings.fontSize = Math.min(28, settings.fontSize + 1); $('#content').style.fontSize = settings.fontSize + 'px'; saveSettings(); };
+  $('#hlBtn').onclick = () => toggleHighlight();
+  $('#memoBtn').onclick = () => openMemo();
+  $('#notesBtn').onclick = () => openNotes();
+  $('#origBtn').onclick = () => openOriginal();
+  $('#origClose').onclick = () => closeOriginal();
+  $('#origPrev').onclick = () => { orig.page--; renderOrigPage(); };
+  $('#origNext').onclick = () => { orig.page++; renderOrigPage(); };
+  $('#origCrop').onchange = e => { orig.crop = e.target.checked; renderOrigPage(); };
+  $('#recBtn').onclick = e => { e.preventDefault(); toggleRecord(); };
+  $('#memoSave').onclick = e => { e.preventDefault(); saveMemo(); $('#memoDlg').close(); };
+  $('#memoCancel').onclick = e => { e.preventDefault(); if (recorder) recorder.stop(); $('#memoDlg').close(); };
+  $('#notesClose').onclick = e => { e.preventDefault(); $('#notesDlg').close(); };
+  $('#mdBtn').onclick = e => { e.preventDefault(); saveFile(new Blob([toMarkdown()], { type: 'text/markdown' }), safeName(doc.title) + ' 노트.md'); };
+  $('#noteRead').onclick = e => { e.preventDefault(); $('#noteDlg').close(); if (noteShown != null) speakAside(`각주 ${noteShown}. ` + (noteMap.get(noteShown) || '')); };
+  $('#noteClose').onclick = e => { e.preventDefault(); $('#noteDlg').close(); };
+  $('#mp3Btn').onclick = e => { e.preventDefault(); exportMp3(); };
+  // 길게 누르거나 두 번 누르면 형광펜
+  let pressTimer = null, pressed = false;
+  $('#content').addEventListener('pointerdown', e => {
+    const s = e.target.closest('.sent'); if (!s || s.classList.contains('inline-note')) return;
+    pressed = false;
+    pressTimer = setTimeout(() => { pressed = true; toggleHighlight(+s.dataset.i, +s.dataset.s); if (navigator.vibrate) navigator.vibrate(20); }, 550);
+  });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(t => $('#content').addEventListener(t, () => clearTimeout(pressTimer)));
+  $('#content').addEventListener('dblclick', e => {
+    const s = e.target.closest('.sent'); if (!s || s.classList.contains('inline-note')) return;
+    e.preventDefault(); toggleHighlight(+s.dataset.i, +s.dataset.s);
+  });
+  $('#content').addEventListener('contextmenu', e => { if (e.target.closest('.sent')) e.preventDefault(); });
   $('#content').addEventListener('click', e => {
+    const fn = e.target.closest('.fn');
+    if (fn) { e.stopPropagation(); showNote(+fn.dataset.n); return; }
+    if (pressed) { pressed = false; return; }
     const s = e.target.closest('.sent');
     if (!s) return;
     const i = +s.dataset.i, si = +s.dataset.s;
@@ -548,6 +950,8 @@ function wire() {
     if (e.code === 'Space') { e.preventDefault(); playing ? pause() : play(); }
     else if (e.key === 'ArrowRight') jump(1);
     else if (e.key === 'ArrowLeft') jump(-1);
+    else if (e.key === 'h' || e.key === 'ㅗ') toggleHighlight();
+    else if (e.key === 'm' || e.key === 'ㅡ') openMemo();
   });
   if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = () => {};
 }
@@ -558,4 +962,4 @@ renderRate();
 renderPlayBtn();
 startWorker();
 show('home');
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+setupUpdates();

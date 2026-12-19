@@ -8,7 +8,39 @@ export const DEFAULT_FILTERS = {
   noteMarks: true,  // 본문에 붙은 각주 번호 (PDF)
   numeric: true,    // 숫자·기호가 대부분인 줄(표 행, 수식)
   langSwitch: true, // 영어 구간은 영어 음성으로
+  matter: true,     // 논문 부속 정보(투고일, 키워드, 서지·저자 정보, 참고문헌 이후, 영문 초록)
 };
+
+// 논문 부속 정보로 보이는 블록 번호 모음
+export function matterSkips(blocks) {
+  const skip = new Set();
+  const REF = /^[<\[〈《【]?\s*(참\s*고\s*문\s*헌|인\s*용\s*문\s*헌|References?|Bibliography|Works\s+Cited)\s*[>\]〉》】]?$/i;
+  const DATES = /((최초|최종)\s*)?(투고|접수|심사|수정|게재\s*확정|게재\s*승인|게재)\s*(일|일자)\s*[:：]|^(Received|Revised|Accepted)\b/i;
+  const KEYS = /^(주제어|핵심어|키워드|주요어|핵심\s*용어|Key\s*-?\s*words?)\s*[:：]/i;
+  const BIB = /doi\.org|^DOI\b|e?ISSN|\(\s*\d+\s*권\s*\d+\s*호\s*\)|제\s*\d+\s*권\s*제?\s*\d+\s*호|Vol\.\s*\d+|학회,\s*\d{4}\s*년/i;
+  const MAIL = /[\w.+-]+@[\w-]+\.[\w.]+/;
+  const AFFIL = /(대학교|대학원|연구원|연구소|교수|강사|박사|석사|Univ|Institute|Professor|Ph\.\s?D)/i;
+  let refFrom = -1;
+  blocks.forEach((b, i) => {
+    const t = b.text.trim();
+    if (refFrom < 0 && REF.test(t)) refFrom = i;
+    if (refFrom >= 0 && i >= refFrom) { skip.add(i); return; }
+    if (KEYS.test(t) || (DATES.test(t) && t.length < 200)) { skip.add(i); return; }
+    if (t.length < 160 && (BIB.test(t) || MAIL.test(t))) { skip.add(i); return; }
+    if (t.length < 200 && AFFIL.test(t) && (/^[^가-힣]*[(（]/.test(t) || /^[가-힣A-Za-z .]{2,30}\*+/.test(t))) { skip.add(i); return; }
+  });
+  // 앞부분의 영문 초록: "Abstract"로 시작하는 블록과 이어지는 영어 블록
+  blocks.forEach((b, i) => {
+    if (!/^(Abstract|ABSTRACT)\b/.test(b.text.trim())) return;
+    for (let k = i; k < blocks.length; k++) {
+      const t = blocks[k].text;
+      const lat = (t.match(/[A-Za-z]/g) || []).length, han = (t.match(/[가-힣]/g) || []).length;
+      if (k > i && han > lat * 0.3) break;
+      skip.add(k);
+    }
+  });
+  return skip;
+}
 
 const HANJA = '\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF';
 const RE_HANJA_ONLY = new RegExp(`^[${HANJA}\\s·,、]+$`);
@@ -84,6 +116,9 @@ export function markSkips(text, f, opts = {}) {
     if (p.skip) { res.push(p); continue; }
     let re = [];
     if (f.url) re.push(/(https?:\/\/\S+|www\.\S+|doi:\s?\S+|\b10\.\d{4,}\/\S+)/gi);
+    if (f.noteMarks) re.push(/[⁽]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+[⁾)]?/g);            // 윗첨자 각주 번호 ²³
+    if (f.noteMarks) re.push(/(?<=\S)\*+(?=\s|$)/g);                  // 별표 각주 표시 *, **
+    if (f.noteMarks) re.push(/(?<=\S)\s\d{1,2}\)$/g);                   // 제목 끝에 남은 각주 번호 " 1)"
     if (f.noteMarks && opts.noteMarks) re.push(/(?<=[가-힣a-zA-Z.,)”"’])\d{1,3}(?=\s|$)/g);
     if (!re.length) { res.push(p); continue; }
     const big = new RegExp(re.map(r => r.source).join('|'), 'gi');
@@ -110,7 +145,7 @@ export function splitSentences(text) {
     else if ((c === ')' || c === ']') && depth > 0) depth--;
     else if (depth === 0 && /[.?!。]/.test(c)) {
       let j = i + 1;
-      while (j < text.length && /["'”’)\]]/.test(text[j])) j++;
+      while (j < text.length && /["'”’)\]⁰¹²³⁴⁵⁶⁷⁸⁹⁽⁾]/.test(text[j])) j++;
       if (j >= text.length) break;
       if (!/\s/.test(text[j])) continue;
       const head = text.slice(start, j);
@@ -198,4 +233,19 @@ export function prepareBlock(block, f, opts = {}) {
     if (!/[가-힣A-Za-z0-9]/.test(speak)) return { parts: parts.map(p => ({ t: p.t, skip: true })), runs: [] };
     return { parts, runs: langRuns(speak, f.langSwitch) };
   });
+}
+
+
+// 각주 번호: 문장 속 윗첨자(¹²) → [12], 각주 본문 "12) ..." → 12
+const SUPD = '⁰¹²³⁴⁵⁶⁷⁸⁹';
+export function noteRefs(text) {
+  return (text.match(/[⁰¹²³⁴⁵⁶⁷⁸⁹]+/g) || []).map(m => +[...m].map(c => SUPD.indexOf(c)).join(''));
+}
+export function noteNumber(text) {
+  const m = /^\s*(\d{1,3})\s*[)\.]/.exec(text) || /^\s*([⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3})/.exec(text);
+  if (!m) return null;
+  return /\d/.test(m[1]) ? +m[1] : +[...m[1]].map(c => SUPD.indexOf(c)).join('');
+}
+export function noteBody(text) {
+  return text.replace(/^\s*(\d{1,3}\s*[)\.]|[⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3}[⁾)]?)\s*/, '');
 }

@@ -33,6 +33,8 @@
     <h2 class="section-title">내 문서</h2>
     <p id="emptyLib" class="hint">아직 연 문서가 없습니다.</p>
     <ul id="library"></ul>
+    <p class="credit">이 앱은 naisdw 님이 만든 논문 낭독 앱 「글숨(Geulsum)」에서 아이디어를 얻어 만들었습니다.
+      <a href="https://daewonnoh.github.io/geulsum/" target="_blank" rel="noopener">글숨 사이트</a></p>
   </main>
 </section>
 
@@ -40,6 +42,8 @@
   <header class="bar">
     <button id="backBtn" class="icon-btn" aria-label="목록으로">‹</button>
     <h1 id="docTitle" class="doc-head"></h1>
+    <button id="origBtn" class="icon-btn small" aria-label="원본 보기" title="원본 보기">원본</button>
+    <button id="notesBtn" class="icon-btn small" aria-label="노트" title="형광펜·메모 모아 보기">노트</button>
     <button id="fontDown" class="icon-btn small" aria-label="글자 작게">가−</button>
     <button id="fontUp" class="icon-btn small" aria-label="글자 크게">가+</button>
     <button class="icon-btn settingsBtn" aria-label="설정">⚙</button>
@@ -48,14 +52,31 @@
   <footer class="player">
     <div id="status" class="status"></div>
     <div class="controls">
+      <button id="hlBtn" class="tool" aria-label="지금 문장에 형광펜" title="형광펜 (H)"><span class="hl-swatch"></span>형광펜</button>
       <button id="rateBtn" class="rate">1×</button>
       <button id="prevBtn" class="icon-btn" aria-label="이전 문단">⏮</button>
       <button id="playBtn" class="play" aria-label="재생">▶</button>
       <button id="nextBtn" class="icon-btn" aria-label="다음 문단">⏭</button>
-      <span class="rate-spacer"></span>
+      <button id="memoBtn" class="tool" aria-label="지금 문장에 메모" title="메모 (M)">✎ 메모</button>
     </div>
   </footer>
 </section>
+
+<section id="origView" class="orig" hidden>
+  <header class="bar">
+    <button id="origClose" class="icon-btn" aria-label="원본 닫기">‹</button>
+    <h1 class="doc-head">원본 보기</h1>
+    <span id="origPdfBar" class="orig-tools">
+      <label class="check small"><input type="checkbox" id="origCrop" checked> 여백 자르기</label>
+      <button id="origPrev" class="icon-btn" aria-label="이전 쪽">◀</button>
+      <span id="origPageNo" class="pill"></span>
+      <button id="origNext" class="icon-btn" aria-label="다음 쪽">▶</button>
+    </span>
+  </header>
+  <div id="origPages" class="orig-pages"></div>
+</section>
+
+<div id="updateBar" class="update-bar" hidden>새 버전이 있습니다. <button id="updateBtn" class="primary small">업데이트</button></div>
 
 <audio id="audio" preload="auto"></audio>
 <div id="toast" class="toast" hidden></div>
@@ -90,15 +111,21 @@
 
     <fieldset>
       <legend>건너뛰기</legend>
+      <label class="check"><input type="checkbox" id="f_matter"> 논문 부속 정보 (투고일, 키워드, 저자·서지 정보, 참고문헌, 영문 초록)</label>
       <label class="check"><input type="checkbox" id="f_citation"> 괄호 인용 (김민수, 2024: 12)</label>
       <label class="check"><input type="checkbox" id="f_hanja"> 한자 병기 자유주의(自由主義)</label>
       <label class="check"><input type="checkbox" id="f_gloss"> 영어 병기 수행성(performativity)</label>
       <label class="check"><input type="checkbox" id="f_url"> URL · DOI</label>
-      <label class="check"><input type="checkbox" id="f_noteMarks"> 본문 속 각주 번호 (PDF)</label>
+      <label class="check"><input type="checkbox" id="f_noteMarks"> 각주 번호 (윗첨자 등)</label>
       <label class="check"><input type="checkbox" id="f_numeric"> 숫자·기호만 있는 줄 (표, 수식)</label>
       <label class="check"><input type="checkbox" id="f_langSwitch"> 영어 구간은 영어 음성으로</label>
       <label>각주
-        <select id="setNote"><option value="skip">건너뛰기</option><option value="after">문단 뒤에 읽기</option></select>
+        <select id="setNote">
+          <option value="skip">건너뛰기</option>
+          <option value="inline">바로 이어서 읽기 (각주가 달린 문장 뒤)</option>
+          <option value="after">문단 끝에 모아 읽기</option>
+          <option value="tap">누를 때만 읽기 (본문의 각주 번호를 누름)</option>
+        </select>
       </label>
       <label>표
         <select id="setTable"><option value="skip">건너뛰기</option><option value="read">읽기</option></select>
@@ -108,6 +135,7 @@
     <fieldset id="prebuildRow">
       <legend>이 문서</legend>
       <button id="prebuildBtn" class="ghost">전체 음성 미리 만들기</button>
+      <button id="mp3Btn" class="ghost">MP3로 내보내기</button>
       <p id="prebuildState" class="hint">미리 만들어 두면 화면을 끈 채로 듣거나 오프라인에서 듣기에 유리합니다.</p>
     </fieldset>
 
@@ -116,7 +144,43 @@
       <button id="audioClear" class="ghost danger">만들어 둔 음성 모두 지우기</button>
     </fieldset>
 
+    <fieldset>
+      <legend>앱 정보</legend>
+      <p id="appVersion" class="hint"></p>
+      <button id="checkUpdate" class="ghost">업데이트 확인</button>
+      <p class="hint">아이디어 출처: naisdw 님의 <a href="https://daewonnoh.github.io/geulsum/" target="_blank" rel="noopener">「글숨(Geulsum)」</a> · 음성 모델: Supertonic 3 (Supertone, OpenRAIL-M)</p>
+    </fieldset>
+
     <div class="sheet-foot"><button id="setClose" class="primary">닫기</button></div>
+  </form>
+</dialog>
+
+<dialog id="noteDlg">
+  <form method="dialog" class="sheet">
+    <h2 id="noteNum">각주</h2>
+    <p id="noteText" class="note-text"></p>
+    <div class="sheet-foot"><button id="noteClose" class="ghost">닫기</button><button id="noteRead" class="primary">읽기</button></div>
+  </form>
+</dialog>
+
+<dialog id="memoDlg">
+  <form method="dialog" class="sheet">
+    <h2>메모</h2>
+    <blockquote id="memoSent" class="memo-sent"></blockquote>
+    <textarea id="memoText" rows="5" placeholder="이 문장에 대한 생각을 적어 두세요."></textarea>
+    <button id="recBtn" class="ghost">● 음성 메모 녹음</button>
+    <ul id="voiceList" class="voice-list"></ul>
+    <div class="sheet-foot"><button id="memoCancel" class="ghost">취소</button><button id="memoSave" class="primary">저장</button></div>
+  </form>
+</dialog>
+
+<dialog id="notesDlg">
+  <form method="dialog" class="sheet">
+    <h2>노트</h2>
+    <p class="hint">문장을 길게 누르거나 두 번 누르면 형광펜, 아래 ✎ 메모 버튼으로 메모를 남깁니다.</p>
+    <p id="notesEmpty" class="hint">아직 형광펜이나 메모가 없습니다.</p>
+    <ul id="notesList" class="notes-list"></ul>
+    <div class="sheet-foot"><button id="notesClose" class="ghost">닫기</button><button id="mdBtn" class="primary">Markdown으로 내보내기</button></div>
   </form>
 </dialog>
 
