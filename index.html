@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>낭독</title>
+<meta name="description" content="논문을 소리 내어 읽어 주는 웹앱">
+<meta name="theme-color" content="#1f1d36">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="낭독">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<section id="home" class="view">
+  <header class="bar">
+    <h1 class="brand"><img src="icons/icon-192.png" alt="">낭독</h1>
+    <span id="modelPill" class="pill"></span>
+    <button class="icon-btn settingsBtn" aria-label="설정">⚙</button>
+  </header>
+  <main class="home-main">
+    <p class="lead">논문을 소리 내어 읽어 드립니다.<br>괄호 인용, 한자·영어 병기, 각주 번호는 건너뜁니다.</p>
+    <div class="actions">
+      <button id="openBtn" class="primary">파일 열기</button>
+      <button id="pasteBtn" class="ghost">텍스트 붙여넣기</button>
+    </div>
+    <p class="hint">DOCX · HWPX · PDF(글자가 있는 PDF) · TXT — 파일을 여기에 끌어다 놓아도 됩니다.</p>
+    <input id="fileInput" type="file" accept=".pdf,.docx,.hwpx,.txt,.md" hidden>
+    <h2 class="section-title">내 문서</h2>
+    <p id="emptyLib" class="hint">아직 연 문서가 없습니다.</p>
+    <ul id="library"></ul>
+  </main>
+</section>
+
+<section id="reader" class="view" hidden>
+  <header class="bar">
+    <button id="backBtn" class="icon-btn" aria-label="목록으로">‹</button>
+    <h1 id="docTitle" class="doc-head"></h1>
+    <button id="fontDown" class="icon-btn small" aria-label="글자 작게">가−</button>
+    <button id="fontUp" class="icon-btn small" aria-label="글자 크게">가+</button>
+    <button class="icon-btn settingsBtn" aria-label="설정">⚙</button>
+  </header>
+  <main id="content"></main>
+  <footer class="player">
+    <div id="status" class="status"></div>
+    <div class="controls">
+      <button id="rateBtn" class="rate">1×</button>
+      <button id="prevBtn" class="icon-btn" aria-label="이전 문단">⏮</button>
+      <button id="playBtn" class="play" aria-label="재생">▶</button>
+      <button id="nextBtn" class="icon-btn" aria-label="다음 문단">⏭</button>
+      <span class="rate-spacer"></span>
+    </div>
+  </footer>
+</section>
+
+<audio id="audio" preload="auto"></audio>
+<div id="toast" class="toast" hidden></div>
+
+<dialog id="settings">
+  <form method="dialog" class="sheet">
+    <h2>설정</h2>
+
+    <fieldset>
+      <legend>음성</legend>
+      <label>엔진
+        <select id="setEngine">
+          <option value="supertonic">Supertonic 3 (고음질, 오프라인)</option>
+          <option value="device">기기 기본 음성</option>
+        </select>
+      </label>
+      <label>목소리 <select id="setVoice"></select></label>
+      <label>음질 단계 <span id="stepsVal"></span>
+        <input id="setSteps" type="range" min="4" max="12" step="1">
+        <small>높을수록 자연스럽지만 만드는 데 오래 걸립니다. 기본값은 WebGPU 가속이면 8, 아니면 5.</small>
+      </label>
+      <button id="previewBtn" class="ghost">미리듣기</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>음성 모델</legend>
+      <p>상태: <span id="modelStatus"></span></p>
+      <progress id="modelBar" max="1" hidden></progress>
+      <button id="modelBtn" class="primary" hidden>음성 모델 받기 (약 190MB, Wi‑Fi 권장)</button>
+      <button id="modelClear" class="ghost danger" hidden>음성 모델 지우기</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>건너뛰기</legend>
+      <label class="check"><input type="checkbox" id="f_citation"> 괄호 인용 (김민수, 2024: 12)</label>
+      <label class="check"><input type="checkbox" id="f_hanja"> 한자 병기 자유주의(自由主義)</label>
+      <label class="check"><input type="checkbox" id="f_gloss"> 영어 병기 수행성(performativity)</label>
+      <label class="check"><input type="checkbox" id="f_url"> URL · DOI</label>
+      <label class="check"><input type="checkbox" id="f_noteMarks"> 본문 속 각주 번호 (PDF)</label>
+      <label class="check"><input type="checkbox" id="f_numeric"> 숫자·기호만 있는 줄 (표, 수식)</label>
+      <label class="check"><input type="checkbox" id="f_langSwitch"> 영어 구간은 영어 음성으로</label>
+      <label>각주
+        <select id="setNote"><option value="skip">건너뛰기</option><option value="after">문단 뒤에 읽기</option></select>
+      </label>
+      <label>표
+        <select id="setTable"><option value="skip">건너뛰기</option><option value="read">읽기</option></select>
+      </label>
+    </fieldset>
+
+    <fieldset id="prebuildRow">
+      <legend>이 문서</legend>
+      <button id="prebuildBtn" class="ghost">전체 음성 미리 만들기</button>
+      <p id="prebuildState" class="hint">미리 만들어 두면 화면을 끈 채로 듣거나 오프라인에서 듣기에 유리합니다.</p>
+    </fieldset>
+
+    <fieldset>
+      <legend>저장 공간</legend>
+      <button id="audioClear" class="ghost danger">만들어 둔 음성 모두 지우기</button>
+    </fieldset>
+
+    <div class="sheet-foot"><button id="setClose" class="primary">닫기</button></div>
+  </form>
+</dialog>
+
+<dialog id="pasteDlg">
+  <form method="dialog" class="sheet">
+    <h2>텍스트 붙여넣기</h2>
+    <label>제목 <input id="pasteTitle" type="text" placeholder="(선택)"></label>
+    <textarea id="pasteText" rows="12" placeholder="읽을 글을 붙여 넣으세요. 빈 줄로 문단을 나눕니다."></textarea>
+    <div class="sheet-foot"><button id="pasteCancel" class="ghost">취소</button><button id="pasteOk" class="primary">읽기</button></div>
+  </form>
+</dialog>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

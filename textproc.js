@@ -1,0 +1,201 @@
+// 낭독용 텍스트 처리: 괄호 인용·병기 생략, 문장 나누기, 한영 구분
+
+export const DEFAULT_FILTERS = {
+  citation: true,   // (김민수, 2024: 12), (Barad, 2007: 12)
+  hanja: true,      // 자유주의(自由主義)
+  gloss: true,      // 수행성(performativity)
+  url: true,        // URL, DOI
+  noteMarks: true,  // 본문에 붙은 각주 번호 (PDF)
+  numeric: true,    // 숫자·기호가 대부분인 줄(표 행, 수식)
+  langSwitch: true, // 영어 구간은 영어 음성으로
+};
+
+const HANJA = '\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF';
+const RE_HANJA_ONLY = new RegExp(`^[${HANJA}\\s·,、]+$`);
+const RE_HANJA_LATIN = new RegExp(`^[${HANJA}A-Za-z\\s·,、.'’&\\-]+$`);
+const RE_LATIN_ONLY = /^[A-Za-z\s.,'’&\-:;\/]+$/;
+const RE_YEAR = /(?:^|[^\d])(1[5-9]\d\d|20\d\d)[a-z]?(?!\d)/;
+
+function isCitation(inner, prevChar) {
+  const s = inner.trim();
+  if (!s) return false;
+  if (/^(ibid\.?|op\.? ?cit\.?|같은 (책|글|곳)|위의 (책|글))/i.test(s)) return true;
+  const m = RE_YEAR.exec(s);
+  if (!m) return false;
+  const after = s.slice(m.index + m[0].length);
+  if (/^\s*년/.test(after)) return false;                  // (2024년) 같은 날짜
+  if (/^\s*[-–~]\s*\d/.test(after) && !/[A-Za-z가-힣]/.test(s)) return false; // (1997-2001)
+  const before = s.slice(0, m.index + (m[0].length - m[1].length - (m[0].match(/[a-z]$/) ? 1 : 0)));
+  if (/[A-Za-z가-힣]/.test(before)) return true;             // 저자명 + 연도
+  if (/[:;]|p\.|pp\./.test(s)) return true;                  // (2007: 12)
+  if (/^\d{4}[a-z]?$/.test(s) && /[A-Za-z가-힣]/.test(prevChar || '')) return true; // 칼롱(1998)
+  return false;
+}
+
+function isGloss(inner, prevChar, f) {
+  const s = inner.trim();
+  if (!s) return false;
+  if (f.hanja && RE_HANJA_ONLY.test(s)) return true;
+  const afterHangul = /[가-힣]/.test(prevChar || '');
+  if (f.gloss && afterHangul && s.length <= 80) {
+    if (RE_LATIN_ONLY.test(s) && /[A-Za-z]{2}/.test(s)) return true;
+    if (f.hanja && RE_HANJA_LATIN.test(s)) return true;
+  }
+  return false;
+}
+
+// 문장 하나를 [{t, skip}] 조각으로 나눈다. skip 조각은 화면에는 흐리게, 소리로는 읽지 않음.
+export function markSkips(text, f, opts = {}) {
+  const out = [];
+  let i = 0, buf = '';
+  const push = (t, skip) => {
+    if (!t) return;
+    const last = out[out.length - 1];
+    if (last && last.skip === skip) last.t += t; else out.push({ t, skip });
+  };
+  while (i < text.length) {
+    const c = text[i];
+    if (c === '(' || c === '[' || c === '（') {
+      const close = c === '(' ? ')' : c === '[' ? ']' : '）';
+      let depth = 0, j = i;
+      for (; j < text.length; j++) {
+        if (text[j] === c) depth++;
+        else if (text[j] === close) { depth--; if (depth === 0) break; }
+      }
+      if (j < text.length) {
+        const inner = text.slice(i + 1, j);
+        const prev = (buf || (out.length ? out[out.length - 1].t : '')).slice(-1);
+        if ((f.citation && isCitation(inner, prev)) || isGloss(inner, prev, f)) {
+          push(buf, false); buf = '';
+          push(text.slice(i, j + 1), true);
+          i = j + 1;
+          continue;
+        }
+      }
+    }
+    buf += c;
+    i++;
+  }
+  push(buf, false);
+
+  // URL·DOI, 각주 번호 처리
+  const res = [];
+  for (const p of out) {
+    if (p.skip) { res.push(p); continue; }
+    let re = [];
+    if (f.url) re.push(/(https?:\/\/\S+|www\.\S+|doi:\s?\S+|\b10\.\d{4,}\/\S+)/gi);
+    if (f.noteMarks && opts.noteMarks) re.push(/(?<=[가-힣a-zA-Z.,)”"’])\d{1,3}(?=\s|$)/g);
+    if (!re.length) { res.push(p); continue; }
+    const big = new RegExp(re.map(r => r.source).join('|'), 'gi');
+    let last = 0, m;
+    while ((m = big.exec(p.t))) {
+      if (m.index > last) res.push({ t: p.t.slice(last, m.index), skip: false });
+      res.push({ t: m[0], skip: true });
+      last = m.index + m[0].length;
+    }
+    if (last < p.t.length) res.push({ t: p.t.slice(last), skip: false });
+  }
+  return res;
+}
+
+const ABBR = /(?:\b(?:et al|e\.g|i\.e|cf|vs|pp?|ch|chap|vol|no|ed|eds|trans|Dr|Mr|Mrs|Ms|Prof|St|Fig|fig|Eq|eq|ibid|op\. ?cit)\.|\b[A-Z]\.)$/;
+
+// 문단을 문장으로 나눈다(괄호 안에서는 나누지 않음).
+export function splitSentences(text) {
+  const res = [];
+  let depth = 0, start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '(' || c === '[') depth++;
+    else if ((c === ')' || c === ']') && depth > 0) depth--;
+    else if (depth === 0 && /[.?!。]/.test(c)) {
+      let j = i + 1;
+      while (j < text.length && /["'”’)\]]/.test(text[j])) j++;
+      if (j >= text.length) break;
+      if (!/\s/.test(text[j])) continue;
+      const head = text.slice(start, j);
+      if (/^\s*[\dIVXivx]+(\.\d+)*\.$/.test(head) || head.trim().length < 3) continue; // "1." 같은 절 번호
+      if (c === '.' && (ABBR.test(head) || /\d\.$/.test(head) && /^\s*\d/.test(text.slice(j)))) continue;
+      res.push(text.slice(start, j).trim());
+      while (j < text.length && /\s/.test(text[j])) j++;
+      start = j; i = j - 1;
+    }
+  }
+  const tail = text.slice(start).trim();
+  if (tail) res.push(tail);
+  return res.filter(s => s.length);
+}
+
+// 읽을 문자열을 언어 구간으로 나눈다: [{text, lang}]
+export function langRuns(text, langSwitch = true) {
+  const s = text.replace(/\s+/g, ' ').trim();
+  if (!s) return [];
+  const hangul = (s.match(/[가-힣ㄱ-ㅎ]/g) || []).length;
+  const latin = (s.match(/[A-Za-z]/g) || []).length;
+  if (!langSwitch) return [{ text: s, lang: hangul >= latin * 0.2 && hangul > 0 ? 'ko' : 'en' }];
+  if (hangul === 0) return [{ text: s, lang: latin ? 'en' : 'ko' }];
+  if (latin === 0) return [{ text: s, lang: 'ko' }];
+
+  // 단어 단위 분류: 한글 포함 → ko, 라틴 문자만 → en, 그 외 → 앞 단어에 붙임
+  const words = s.split(' ');
+  const tagged = words.map(w => /[가-힣]/.test(w) ? 'ko' : /[A-Za-z]/.test(w) ? 'en' : null);
+  const runs = [];
+  for (let k = 0; k < words.length; k++) {
+    const lang = tagged[k] || (runs.length ? runs[runs.length - 1].lang : 'ko');
+    const last = runs[runs.length - 1];
+    if (last && last.lang === lang) last.words.push(words[k]);
+    else runs.push({ lang, words: [words[k]] });
+  }
+  // 영어 3단어 미만 구간은 한국어 구간에 합친다
+  const merged = [];
+  for (const r of runs) {
+    const lang = r.lang === 'en' && r.words.length < 3 ? 'ko' : r.lang;
+    const last = merged[merged.length - 1];
+    if (last && last.lang === lang) last.words.push(...r.words);
+    else merged.push({ lang, words: [...r.words] });
+  }
+  return merged.map(r => ({ text: r.words.join(' '), lang: r.lang }));
+}
+
+// 합성 단위 길이 제한(한국어 120자, 영어 300자)에 맞춰 자른다
+export function chunkForSynth(text, lang) {
+  const max = lang === 'ko' ? 120 : 300;
+  if (text.length <= max) return [text];
+  const parts = [];
+  let rest = text;
+  while (rest.length > max) {
+    let cut = -1;
+    for (const re of [/[,;:]\s/g, /(?<=[가-힣])(고|며|면서|지만|는데|으나|여|서)\s/g, /\s/g]) {
+      let m; re.lastIndex = 0;
+      while ((m = re.exec(rest)) && m.index + m[0].length <= max) cut = m.index + m[0].length;
+      if (cut > max * 0.4) break;
+    }
+    if (cut <= 0) cut = max;
+    parts.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) parts.push(rest);
+  return parts;
+}
+
+// 숫자·기호 위주 줄인지 (표 행, 수식 등)
+export function isNumericLine(text) {
+  const t = text.replace(/\s/g, '');
+  if (t.length < 6) return false;
+  if (/[가-힣][.?!]?$/.test(t)) return false;            // 한국어 문장 끝이면 본문
+  const letters = (t.match(/[가-힣A-Za-z]/g) || []).length;
+  return letters <= 6 && letters / t.length < 0.25;
+}
+
+// 블록 하나를 문장 목록으로: [{parts:[{t,skip}], runs:[{text,lang}]}]
+export function prepareBlock(block, f, opts = {}) {
+  const sentences = splitSentences(block.text);
+  return sentences.map(s => {
+    const parts = markSkips(s, f, opts);
+    let speak = parts.filter(p => !p.skip).map(p => p.t).join('');
+    speak = speak.replace(/\s+([,.;:!?])/g, '$1').replace(/\s{2,}/g, ' ').trim();
+    if (f.numeric && isNumericLine(speak)) return { parts: [{ t: s, skip: true }], runs: [] };
+    if (!/[가-힣A-Za-z0-9]/.test(speak)) return { parts: parts.map(p => ({ t: p.t, skip: true })), runs: [] };
+    return { parts, runs: langRuns(speak, f.langSwitch) };
+  });
+}

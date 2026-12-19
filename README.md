@@ -1,0 +1,32 @@
+# 낭독
+
+논문을 소리 내어 읽어 주는 웹앱(PWA)입니다. 윈도우 PC와 아이폰에서 앱처럼 설치해 쓸 수 있습니다.
+
+- 파일: DOCX · HWPX · PDF(글자가 있는 PDF) · TXT, 붙여넣기
+- 건너뛰기: 괄호 인용, 한자·영어 병기, URL·DOI, 각주 번호, 숫자만 있는 줄, 각주·표(선택)
+- 음성: Supertonic 3(기기 안에서 합성, 오프라인), 예비로 기기 기본 음성
+- 한국어와 영어 구간을 나눠 각 언어로 읽기
+- 읽는 문장 강조, 문장을 누르면 그 자리부터 읽기, 재생 속도, 이어 듣기, 잠금 화면 조작
+
+## 파일 구성
+
+| 파일 | 역할 |
+|---|---|
+| index.html, style.css | 화면 |
+| app.js | 서재, 읽기 화면, 재생 |
+| parsers.js | DOCX · HWPX · PDF 읽기 |
+| textproc.js | 건너뛰기 규칙, 문장 나누기, 한영 구분 |
+| engine.js | Supertonic 3 합성 절차 |
+| tts-worker.js | 모델 내려받기·보관·합성(별도 스레드) |
+| store.js | 문서·음성 보관(IndexedDB) |
+| sw.js, manifest.webmanifest, icons/ | 설치·오프라인 |
+
+## 음성 모델
+
+처음 한 번 설정에서 "음성 모델 받기"를 누르면 약 190MB를 받아 기기에 보관합니다.
+받는 곳은 두 군데이며, 첫 번째가 안 되면 두 번째로 자동 전환합니다.
+
+1. npm 미러 `@3sln/donki-lle-voice-multi@0.1.1` (sherpa-onnx가 변환한 Supertonic 3, jsDelivr)
+2. Hugging Face `supertone-oss-archive/supertonic-3` (원본 보관본)
+
+모델 라이선스: OpenRAIL-M (Supertone Inc.). 합성 예제 코드 원본: MIT.
