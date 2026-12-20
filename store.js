@@ -51,3 +51,18 @@ export async function clearAudio(docId) {
 export async function audioCount(docId) {
   return tx('audio', 'readonly', s => req(s.index('doc').count(docId)));
 }
+
+export async function audioKeys(docId) {
+  return tx('audio', 'readonly', s => req(s.index('doc').getAllKeys(docId)));
+}
+// 예전 방식(WAV)으로 만든 음성 정리
+export async function dropLegacyAudio() {
+  const d = await db();
+  return new Promise(ok => {
+    const t = d.transaction('audio', 'readwrite');
+    const c = t.objectStore('audio').openCursor();
+    let n = 0;
+    c.onsuccess = () => { const cur = c.result; if (!cur) return; if (!cur.value.dur) { cur.delete(); n++; } cur.continue(); };
+    t.oncomplete = () => ok(n); t.onerror = () => ok(n);
+  });
+}

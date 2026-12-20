@@ -51,6 +51,7 @@
   <main id="content"></main>
   <footer class="player">
     <div id="status" class="status"></div>
+    <div id="bufInfo" class="status buf"></div>
     <div class="controls">
       <button id="hlBtn" class="tool" aria-label="지금 문장에 형광펜" title="형광펜 (H)"><span class="hl-swatch"></span>형광펜</button>
       <button id="rateBtn" class="rate">1×</button>
@@ -98,6 +99,13 @@
         <input id="setSteps" type="range" min="4" max="12" step="1">
         <small>높을수록 자연스럽지만 만드는 데 오래 걸립니다. 기본값은 WebGPU 가속이면 8, 아니면 5.</small>
       </label>
+      <label>저장 음질
+        <select id="setKbps">
+          <option value="48">MP3 48kbps (권장 · 1시간 약 21MB)</option>
+          <option value="32">MP3 32kbps (용량 절약 · 1시간 약 14MB)</option>
+        </select>
+        <small>바꾸면 이후 문장부터 새 음질로 다시 만듭니다.</small>
+      </label>
       <button id="previewBtn" class="ghost">미리듣기</button>
     </fieldset>
 
@@ -136,7 +144,7 @@
       <legend>이 문서</legend>
       <button id="prebuildBtn" class="ghost">전체 음성 미리 만들기</button>
       <button id="mp3Btn" class="ghost">MP3로 내보내기</button>
-      <p id="prebuildState" class="hint">미리 만들어 두면 화면을 끈 채로 듣거나 오프라인에서 듣기에 유리합니다.</p>
+      <p id="prebuildState" class="hint">미리 만들어 두면 다른 앱을 쓰거나 화면을 끈 채로 끝까지 들을 수 있고, 오프라인에서도 들을 수 있습니다.</p>
     </fieldset>
 
     <fieldset>

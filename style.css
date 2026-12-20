@@ -111,3 +111,5 @@ body.orig-open .player { display: none; }
 
 .sent.now { background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent); }
 .sent.marked.now { background: color-mix(in srgb, var(--mark) 75%, transparent); box-shadow: 0 0 0 2px var(--accent); }
+
+.status.buf { min-height: 0; font-size: 11px; }
