@@ -10,7 +10,7 @@ const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const parseXml = s => new DOMParser().parseFromString(s, 'application/xml');
 const ENGINE_VER = 'st3-v1';
-export const APP_VERSION = '0.5.0';
+export const APP_VERSION = '0.5.1';
 const VOICE_NAMES = { F1: '여성 1', F2: '여성 2', F3: '여성 3', F4: '여성 4', F5: '여성 5', M1: '남성 1', M2: '남성 2', M3: '남성 3', M4: '남성 4', M5: '남성 5' };
 const RATES = [0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.75, 2.0];
 
@@ -28,11 +28,32 @@ const saveSettings = () => { try { localStorage.setItem('nangdok-settings', JSON
 let worker = null, model = { state: 'none', backend: null, p: 0 };
 const pending = new Map();
 let reqId = 0;
-// 모델을 불러오다 앱이 종료되면 다음 실행 때 자동으로 다시 불러오지 않는다(반복 종료 방지)
-const LOAD_FLAG = 'nangdok-model-loading';
-function startWorker(force = false, download = false) {
+// 모델은 앱을 켤 때가 아니라 처음 재생할 때 불러온다(문서 넣기 등과 메모리가 겹치지 않도록).
+// 모델을 쓰는 동안 ACTIVE 표시를 켜 두고, 다음 실행 때 남아 있으면 비정상 종료로 센다.
+// 연속 두 번 종료되면 자동으로 불러오지 않는다.
+const ACTIVE_FLAG = 'nangdok-model-active', CRASH_COUNT = 'nangdok-crash-count';
+const SAFE = new URLSearchParams(location.search).has('safe');
+const MODEL_FILES = ['duration_predictor.onnx', 'text_encoder.onnx', 'vector_estimator.onnx', 'vocoder.onnx', 'tts.json', 'indexer.bin', 'voices.bin'];
+const ls = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} }, del: k => { try { localStorage.removeItem(k); } catch {} } };
+let loadPromise = null, loadResolve = null, okTimer = null;
+
+async function modelCached() {
+  try { const c = await caches.open('nangdok-model-v1'); for (const f of MODEL_FILES) if (!(await c.match('model/' + f))) return false; return true; }
+  catch { return false; }
+}
+function initModelState() {
+  let crashes = +(ls.get(CRASH_COUNT) || 0);
+  if (ls.get(ACTIVE_FLAG)) { crashes++; ls.set(CRASH_COUNT, String(crashes)); ls.del(ACTIVE_FLAG); }
+  if (SAFE) { setModel('safe'); toast('안전 모드: 음성 모델을 불러오지 않습니다.', 4000); return; }
+  if (crashes >= 2) { setModel('crashed'); return; }
+  modelCached().then(ok => setModel(ok ? 'idle' : 'need'));
+}
+const modelInUse = () => model.state === 'loading' || model.state === 'ready';
+document.addEventListener('visibilitychange', () => { if (document.hidden) ls.del(ACTIVE_FLAG); else if (modelInUse()) ls.set(ACTIVE_FLAG, '1'); });
+window.addEventListener('pagehide', () => ls.del(ACTIVE_FLAG));
+
+function startWorker() {
   if (worker) return;
-  if (!force && localStorage.getItem(LOAD_FLAG)) { setModel('crashed'); return; }
   worker = new Worker('./tts-worker.js', { type: 'module' });
   worker.onmessage = e => {
     const m = e.data;
@@ -40,21 +61,47 @@ function startWorker(force = false, download = false) {
     else if (m.type === 'audioBatch') { pending.get(m.id)?.ok({ wavs: m.wavs, sr: m.sr }); pending.delete(m.id); }
     else if (m.type === 'synth-error') { pending.get(m.id)?.fail(new Error(m.msg)); pending.delete(m.id); }
     else if (m.type === 'progress') setModel('downloading', { p: m.p });
-    else if (m.type === 'loading') { try { localStorage.setItem(LOAD_FLAG, String(Date.now())); } catch {} setModel('loading'); }
-    else if (m.type === 'ready') { try { localStorage.removeItem(LOAD_FLAG); } catch {} setModel('ready', { backend: m.backend, batch: 1 }); }
-    else if (m.type === 'need-download') setModel('need');
-    else if (m.type === 'error') { try { localStorage.removeItem(LOAD_FLAG); } catch {} setModel('error', { err: m.msg }); toast('음성 모델 오류: ' + m.msg); }
+    else if (m.type === 'loading') { ls.set(ACTIVE_FLAG, '1'); setModel('loading'); }
+    else if (m.type === 'ready') {
+      ls.set(ACTIVE_FLAG, '1');
+      setModel('ready', { backend: m.backend, batch: 1 });
+      clearTimeout(okTimer); okTimer = setTimeout(() => ls.del(CRASH_COUNT), 60000);   // 1분 동안 무사하면 종료 횟수 초기화
+      finishLoad(true);
+    }
+    else if (m.type === 'need-download') { setModel('need'); finishLoad(false); }
+    else if (m.type === 'error') { ls.del(ACTIVE_FLAG); setModel('error', { err: m.msg }); toast('음성 모델 오류: ' + m.msg); finishLoad(false); }
     else if (m.type === 'log') console.log('[tts]', m.msg);
   };
-  worker.onerror = e => { setModel('error', { err: e.message }); };
-  worker.postMessage({ type: 'init', download });
+  worker.onerror = e => { setModel('error', { err: e.message }); finishLoad(false); };
+}
+function finishLoad(ok) { if (loadResolve) { loadResolve(ok); loadResolve = null; loadPromise = null; } }
+// 재생·미리 만들기·내보내기 직전에 부른다. 준비되면 true
+function ensureModel() {
+  if (settings.engine !== 'supertonic' || SAFE) return Promise.resolve(false);
+  if (model.state === 'ready') return Promise.resolve(true);
+  if (loadPromise) return loadPromise;
+  if (model.state !== 'idle' && model.state !== 'loading') return Promise.resolve(false);
+  loadPromise = new Promise(ok => { loadResolve = ok; });
+  startWorker();
+  setModel('loading');
+  worker.postMessage({ type: 'init', download: false, cpu: !!settings.cpuMode });
+  return loadPromise;
 }
 function downloadModel() {
-  try { localStorage.removeItem(LOAD_FLAG); } catch {}
+  ls.del(CRASH_COUNT);
   if (navigator.storage?.persist) navigator.storage.persist();
+  if (model.state === 'crashed') { setModel('idle'); ensureModel(); return; }
   setModel('downloading', { p: 0 });
-  if (!worker) startWorker(true, true);
-  else worker.postMessage({ type: 'init', download: true });
+  loadPromise = loadPromise || new Promise(ok => { loadResolve = ok; });
+  startWorker();
+  worker.postMessage({ type: 'init', download: true, cpu: !!settings.cpuMode });
+}
+function resetModelEngine() {   // CPU 모드를 바꾸면 엔진을 내렸다가 다음 재생 때 다시 띄운다
+  if (worker) { worker.terminate(); worker = null; }
+  ls.del(ACTIVE_FLAG);
+  for (const [, p] of pending) p.fail(new Error('엔진을 다시 띄웁니다'));
+  pending.clear(); finishLoad(false);
+  if (model.state === 'ready' || model.state === 'loading') setModel('idle');
 }
 function synth(text, lang) {
   return new Promise((ok, fail) => {
@@ -120,6 +167,10 @@ async function renderLibrary() {
 }
 
 async function addFile(file) {
+  // 문서를 분석하는 동안 메모리를 많이 쓰는 작업은 멈춘다
+  if (playing) pause();
+  if (job) job.stop = true;
+  if (loadPromise) { toast('음성 모델을 마저 불러온 뒤 문서를 엽니다…', 0); await loadPromise; }
   toast('문서를 읽는 중…', 0);
   try {
     const parsed = await parseFile(file, parseXml);
@@ -408,6 +459,12 @@ async function play(fromBlock = cur.block, fromSent = cur.sent, offset = 0) {
   cur = { block: i, sent: si };
   highlight(i, si);
   savePos();
+  if (settings.engine === 'supertonic' && (model.state === 'idle' || model.state === 'loading')) {
+    setStatus('음성 모델 불러오는 중…');
+    await ensureModel();
+    if (my !== token) return;
+    setStatus('');
+  }
   if (settings.engine === 'supertonic' && model.state !== 'ready' && !warnedDevice) {
     warnedDevice = true;
     toast(model.state === 'downloading' || model.state === 'loading'
@@ -650,6 +707,7 @@ const fmtLeft = sec => sec < 60 ? '1분 이내' : sec < 3600 ? `약 ${Math.round
 
 // 문서의 모든 문장 음성을 만든다. 이미 만든 문장은 건너뛴다.
 async function runAll(kind) {
+  if (!job && !useSupertonic()) { toast('음성 모델 불러오는 중…', 0); await ensureModel(); toast(''); }
   if (!useSupertonic()) { toast('먼저 설정에서 음성 모델을 받아 주세요.'); return null; }
   if (job) { job.stop = true; return null; }
   const myDoc = doc;
@@ -705,9 +763,10 @@ function renderModelStatus() {
   const el = $('#modelStatus'), btn = $('#modelBtn'), bar = $('#modelBar');
   const map = {
     none: '확인 중…', need: '받지 않음 (지금은 기기 음성으로 읽습니다)',
+    idle: '받아 둠 — 처음 재생할 때 불러옵니다', safe: '안전 모드 — 불러오지 않음',
     downloading: `받는 중 ${Math.round((model.p || 0) * 100)}%`, loading: '불러오는 중…',
     ready: `준비됨 (${model.backend === 'webgpu' ? 'WebGPU 가속' : 'CPU'})`, error: '오류: ' + (model.err || ''),
-    crashed: '지난번 불러오다 앱이 멈췄습니다. 지금은 기기 음성으로 읽습니다.',
+    crashed: '음성 모델을 쓰다가 앱이 두 번 연달아 멈췄습니다. 지금은 기기 음성으로 읽습니다.',
   };
   el.textContent = map[model.state] || '';
   btn.hidden = !(model.state === 'need' || model.state === 'error' || model.state === 'crashed');
@@ -726,6 +785,7 @@ function openSettings() {
   $('#setSteps').value = settings.steps; $('#stepsVal').textContent = settings.steps;
   $('#setNote').value = settings.noteMode;
   $('#setKbps').value = String(settings.kbps);
+  $('#setCpu').checked = !!settings.cpuMode;
   $('#setTable').value = settings.tableMode;
   for (const k of Object.keys(DEFAULT_FILTERS)) { const c = $('#f_' + k); if (c) c.checked = !!f[k]; }
   $('#prebuildRow').hidden = !doc || $('#reader').hidden;
@@ -739,6 +799,8 @@ function readSettings() {
   if (+$('#setSteps').value !== settings.steps) { settings.steps = +$('#setSteps').value; settings.stepsUser = true; }
   settings.noteMode = $('#setNote').value;
   settings.kbps = +$('#setKbps').value;
+  const cpu = $('#setCpu').checked;
+  if (cpu !== !!settings.cpuMode) { settings.cpuMode = cpu; resetModelEngine(); }
   settings.tableMode = $('#setTable').value;
   for (const k of Object.keys(DEFAULT_FILTERS)) { const c = $('#f_' + k); if (c) settings.filters[k] = c.checked; }
   saveSettings();
@@ -750,6 +812,7 @@ function readSettings() {
   }
 }
 async function previewVoice() {
+  if (!useSupertonic()) { toast('음성 모델 불러오는 중…', 0); await ensureModel(); toast(''); }
   if (!useSupertonic()) { toast('음성 모델을 받은 뒤 미리 들을 수 있습니다.'); return; }
   readSettings();
   toast('미리듣기 만드는 중…', 0);
@@ -1297,7 +1360,7 @@ function renderRate() { $('#rateBtn').textContent = settings.rate.toFixed(2).rep
 wire();
 renderRate();
 renderPlayBtn();
-startWorker();
+initModelState();
 show('home');
 setupUpdates();
 announceUpdate();

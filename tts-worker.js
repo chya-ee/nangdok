@@ -24,7 +24,7 @@ const SOURCE_A = {
 // 출처 B: Hugging Face 보관본(원본 형식)
 const HF = 'https://huggingface.co/supertone-oss-archive/supertonic-3/resolve/aafc6e32416a594460b32413efc49d7fe4ce6d46/';
 
-let tts = null, backend = null, buffers = null;
+let tts = null, backend = null;
 const post = (m, t) => self.postMessage(m, t || []);
 
 async function cached() {
@@ -120,24 +120,43 @@ function parseVoices(bytes) {
   return styles;
 }
 
-async function build(ep, gpuKeep = false) {
-  if (!buffers) buffers = await loadBuffers();
+// 모델 파일을 하나씩 꺼내 세션을 만들고 바로 버린다 → 불러올 때 순간 메모리를 줄인다
+async function readModel(f) {
+  const c = await caches.open(CACHE);
+  return new Uint8Array(await (await c.match('model/' + f)).arrayBuffer());
+}
+async function build(ep) {
+  await releaseSessions();
   const opt = { executionProviders: [ep], graphOptimizationLevel: 'all' };
-  const mk = (f, extra = {}) => ort.InferenceSession.create(buffers[f], { ...opt, ...extra });
-  // WebGPU: 잡음 제거 중간 결과와 보코더 입력을 그래픽 메모리에 둔 채 넘긴다
-  const keep = ep === 'webgpu' && gpuKeep ? { preferredOutputLocation: { denoised_latent: 'gpu-buffer' } } : {};
-  const sessions = {
-    dp: await mk('duration_predictor.onnx'), enc: await mk('text_encoder.onnx'),
-    est: await mk('vector_estimator.onnx', keep), voc: await mk('vocoder.onnx'),
-  };
-  const cfg = JSON.parse(new TextDecoder().decode(buffers['tts.json']));
-  const ib = buffers['indexer.bin'];
+  const sessions = {};
+  for (const [k, f] of [['dp', 'duration_predictor.onnx'], ['enc', 'text_encoder.onnx'], ['est', 'vector_estimator.onnx'], ['voc', 'vocoder.onnx']]) {
+    let bytes = await readModel(f);
+    sessions[k] = await ort.InferenceSession.create(bytes, opt);
+    bytes = null;
+  }
+  const cfg = JSON.parse(new TextDecoder().decode(await readModel('tts.json')));
+  const ib = await readModel('indexer.bin');
   const indexer = new Int32Array(ib.buffer.slice(ib.byteOffset, ib.byteOffset + ib.byteLength));
-  tts = new Supertonic(ort, sessions, cfg, indexer, parseVoices(buffers['voices.bin']));
+  tts = new Supertonic(ort, sessions, cfg, indexer, parseVoices(await readModel('voices.bin')));
   backend = ep;
-  buffers = null; // 메모리 절약: 필요하면 보관소에서 다시 읽음
+  synthCount = 0;
+}
+async function releaseSessions() {
+  if (!tts) return;
+  for (const s of Object.values(tts.s)) { try { await s.release(); } catch {} }
+  tts = null;
+}
+// 오래 쓰면 그래픽 메모리가 쌓이므로 일정 분량마다 엔진을 새로 띄운다
+let synthCount = 0;
+const RECYCLE_EVERY = 120;
+async function maybeRecycle(n = 1) {
+  synthCount += n;
+  if (synthCount < RECYCLE_EVERY || backend !== 'webgpu') return;
+  post({ type: 'log', msg: '그래픽 메모리 정리: 엔진을 새로 띄웁니다' });
+  await build('webgpu');
 }
 
+let forceCpu = false;
 async function init(download) {
   if (tts) return post({ type: 'ready', backend });
   if (!(await cached())) {
@@ -150,9 +169,9 @@ async function init(download) {
     }
   }
   post({ type: 'loading' });
-  if (self.navigator.gpu) {
+  if (self.navigator.gpu && !forceCpu) {
     try { await build('webgpu'); await tts.synth('준비.', 'ko', 'F1', 2, 1); }
-    catch (e) { tts = null; post({ type: 'log', msg: 'WebGPU 사용 불가, WASM으로 전환: ' + e.message }); }
+    catch (e) { await releaseSessions(); post({ type: 'log', msg: 'WebGPU 사용 불가, WASM으로 전환: ' + e.message }); }
   }
   if (!tts) await build('wasm');
   post({ type: 'ready', backend, batch: 1 });
@@ -181,6 +200,7 @@ let queue = Promise.resolve(), initQ = Promise.resolve();
 self.onmessage = e => {
   const m = e.data;
   if (m.type === 'init') {
+    if (m.cpu !== undefined) forceCpu = !!m.cpu;
     // 불러오기가 겹치지 않게 한 번에 하나만
     initQ = initQ.then(() => init(m.download)).catch(err => post({ type: 'error', msg: String(err.message || err) }));
   }
@@ -194,7 +214,9 @@ self.onmessage = e => {
           await build('wasm'); post({ type: 'ready', backend });
           wav = await tts.synth(m.text, m.lang, m.voice, m.steps, 1.0);
         }
-        post({ type: 'audio', id: m.id, wav, sr: tts.sampleRate }, [wav.buffer]);
+        const sr = tts.sampleRate;
+        await maybeRecycle(1);
+        post({ type: 'audio', id: m.id, wav, sr }, [wav.buffer]);
       } catch (err) {
         post({ type: 'synth-error', id: m.id, msg: String(err.message || err) });
       }
@@ -203,12 +225,14 @@ self.onmessage = e => {
     queue = queue.then(async () => {
       try {
         const wavs = await tts.synthBatch(m.items, m.voice, m.steps, 1.0);
-        post({ type: 'audioBatch', id: m.id, wavs, sr: tts.sampleRate }, wavs.map(w => w.buffer));
+        const sr = tts.sampleRate;
+        await maybeRecycle(m.items.length);
+        post({ type: 'audioBatch', id: m.id, wavs, sr }, wavs.map(w => w.buffer));
       } catch (err) {
         post({ type: 'synth-error', id: m.id, msg: String(err.message || err) });
       }
     });
   } else if (m.type === 'clear') {
-    caches.delete(CACHE).then(() => { tts = null; buffers = null; post({ type: 'need-download' }); });
+    releaseSessions().then(() => caches.delete(CACHE)).then(() => post({ type: 'need-download' }));
   }
 };
