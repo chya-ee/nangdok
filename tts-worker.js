@@ -24,7 +24,7 @@ const SOURCE_A = {
 // 출처 B: Hugging Face 보관본(원본 형식)
 const HF = 'https://huggingface.co/supertone-oss-archive/supertonic-3/resolve/aafc6e32416a594460b32413efc49d7fe4ce6d46/';
 
-let tts = null, backend = null;
+let tts = null, backend = null, buffers = null;
 const post = (m, t) => self.postMessage(m, t || []);
 
 async function cached() {
@@ -120,43 +120,22 @@ function parseVoices(bytes) {
   return styles;
 }
 
-// 모델 파일을 하나씩 꺼내 세션을 만들고 바로 버린다 → 불러올 때 순간 메모리를 줄인다
-async function readModel(f) {
-  const c = await caches.open(CACHE);
-  return new Uint8Array(await (await c.match('model/' + f)).arrayBuffer());
-}
 async function build(ep) {
-  await releaseSessions();
+  if (!buffers) buffers = await loadBuffers();
   const opt = { executionProviders: [ep], graphOptimizationLevel: 'all' };
-  const sessions = {};
-  for (const [k, f] of [['dp', 'duration_predictor.onnx'], ['enc', 'text_encoder.onnx'], ['est', 'vector_estimator.onnx'], ['voc', 'vocoder.onnx']]) {
-    let bytes = await readModel(f);
-    sessions[k] = await ort.InferenceSession.create(bytes, opt);
-    bytes = null;
-  }
-  const cfg = JSON.parse(new TextDecoder().decode(await readModel('tts.json')));
-  const ib = await readModel('indexer.bin');
+  const mk = f => ort.InferenceSession.create(buffers[f], opt);
+  const sessions = {
+    dp: await mk('duration_predictor.onnx'), enc: await mk('text_encoder.onnx'),
+    est: await mk('vector_estimator.onnx'), voc: await mk('vocoder.onnx'),
+  };
+  const cfg = JSON.parse(new TextDecoder().decode(buffers['tts.json']));
+  const ib = buffers['indexer.bin'];
   const indexer = new Int32Array(ib.buffer.slice(ib.byteOffset, ib.byteOffset + ib.byteLength));
-  tts = new Supertonic(ort, sessions, cfg, indexer, parseVoices(await readModel('voices.bin')));
+  tts = new Supertonic(ort, sessions, cfg, indexer, parseVoices(buffers['voices.bin']));
   backend = ep;
-  synthCount = 0;
-}
-async function releaseSessions() {
-  if (!tts) return;
-  for (const s of Object.values(tts.s)) { try { await s.release(); } catch {} }
-  tts = null;
-}
-// 오래 쓰면 그래픽 메모리가 쌓이므로 일정 분량마다 엔진을 새로 띄운다
-let synthCount = 0;
-const RECYCLE_EVERY = 120;
-async function maybeRecycle(n = 1) {
-  synthCount += n;
-  if (synthCount < RECYCLE_EVERY || backend !== 'webgpu') return;
-  post({ type: 'log', msg: '그래픽 메모리 정리: 엔진을 새로 띄웁니다' });
-  await build('webgpu');
+  buffers = null; // 메모리 절약: 필요하면 보관소에서 다시 읽음
 }
 
-let forceCpu = false;
 async function init(download) {
   if (tts) return post({ type: 'ready', backend });
   if (!(await cached())) {
@@ -169,41 +148,18 @@ async function init(download) {
     }
   }
   post({ type: 'loading' });
-  if (self.navigator.gpu && !forceCpu) {
+  if (self.navigator.gpu) {
     try { await build('webgpu'); await tts.synth('준비.', 'ko', 'F1', 2, 1); }
-    catch (e) { await releaseSessions(); post({ type: 'log', msg: 'WebGPU 사용 불가, WASM으로 전환: ' + e.message }); }
+    catch (e) { tts = null; post({ type: 'log', msg: 'WebGPU 사용 불가, WASM으로 전환: ' + e.message }); }
   }
   if (!tts) await build('wasm');
-  post({ type: 'ready', backend, batch: 1 });
+  post({ type: 'ready', backend });
 }
 
-// 한 번에 몇 덩어리씩 합성하는 편이 빠른지 기기에서 직접 재 본다
-let batchSize = 1, benchSpeed = 0;
-const BENCH = ['한국 사회에서 연애에 대한 본격적인 관심은 1990년대부터 시작되었다.', '당시 젊은이들의 연애는 독립적인 프로젝트로 여겨졌다.',
-  '이러한 배경 하에서 대학생이 된 세대는 새로운 세대로 주목받았다.', '칼롱은 시장이 경제학에 의해 수행된다고 주장한다.'].map(text => ({ text, lang: 'ko' }));
-async function benchmark() {
-  const steps = 5;
-  try {
-    let t0 = performance.now(), au = 0;
-    for (const it of BENCH) au += (await tts.synth(it.text, it.lang, 'F1', steps, 1)).length;
-    const seq = au / tts.sampleRate / ((performance.now() - t0) / 1000);
-    t0 = performance.now(); au = 0;
-    for (const w of await tts.synthBatch(BENCH, 'F1', steps, 1)) au += w.length;
-    const bat = au / tts.sampleRate / ((performance.now() - t0) / 1000);
-    batchSize = bat > seq * 1.15 ? 4 : 1;
-    benchSpeed = Math.max(seq, bat);
-    post({ type: 'log', msg: `속도 측정: 하나씩 ${seq.toFixed(1)}배, 4개씩 ${bat.toFixed(1)}배 → ${batchSize}개씩` });
-  } catch (e) { batchSize = 1; post({ type: 'log', msg: '배치 합성 불가: ' + e.message }); }
-}
-
-let queue = Promise.resolve(), initQ = Promise.resolve();
+let queue = Promise.resolve();
 self.onmessage = e => {
   const m = e.data;
-  if (m.type === 'init') {
-    if (m.cpu !== undefined) forceCpu = !!m.cpu;
-    // 불러오기가 겹치지 않게 한 번에 하나만
-    initQ = initQ.then(() => init(m.download)).catch(err => post({ type: 'error', msg: String(err.message || err) }));
-  }
+  if (m.type === 'init') init(m.download).catch(err => post({ type: 'error', msg: String(err.message || err) }));
   else if (m.type === 'synth') {
     queue = queue.then(async () => {
       try {
@@ -214,25 +170,12 @@ self.onmessage = e => {
           await build('wasm'); post({ type: 'ready', backend });
           wav = await tts.synth(m.text, m.lang, m.voice, m.steps, 1.0);
         }
-        const sr = tts.sampleRate;
-        await maybeRecycle(1);
-        post({ type: 'audio', id: m.id, wav, sr }, [wav.buffer]);
-      } catch (err) {
-        post({ type: 'synth-error', id: m.id, msg: String(err.message || err) });
-      }
-    });
-  } else if (m.type === 'synthBatch') {
-    queue = queue.then(async () => {
-      try {
-        const wavs = await tts.synthBatch(m.items, m.voice, m.steps, 1.0);
-        const sr = tts.sampleRate;
-        await maybeRecycle(m.items.length);
-        post({ type: 'audioBatch', id: m.id, wavs, sr }, wavs.map(w => w.buffer));
+        post({ type: 'audio', id: m.id, wav, sr: tts.sampleRate }, [wav.buffer]);
       } catch (err) {
         post({ type: 'synth-error', id: m.id, msg: String(err.message || err) });
       }
     });
   } else if (m.type === 'clear') {
-    releaseSessions().then(() => caches.delete(CACHE)).then(() => post({ type: 'need-download' }));
+    caches.delete(CACHE).then(() => { tts = null; buffers = null; post({ type: 'need-download' }); });
   }
 };

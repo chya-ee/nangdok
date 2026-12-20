@@ -101,14 +101,14 @@
         <input id="setSteps" type="range" min="4" max="12" step="1">
         <small>5 = 빠름(8보다 약 1.6배 빠름), 8 = 기본. 높을수록 자연스럽지만 오래 걸립니다.</small>
       </label>
-      <label>저장 음질
+      <label>MP3 내보내기 음질
         <select id="setKbps">
           <option value="48">MP3 48kbps (권장 · 1시간 약 21MB)</option>
           <option value="32">MP3 32kbps (용량 절약 · 1시간 약 14MB)</option>
         </select>
-        <small>바꾸면 이후 문장부터 새 음질로 다시 만듭니다.</small>
+        <small>MP3로 내보낼 때 쓰는 음질입니다.</small>
       </label>
-      <label class="check"><input type="checkbox" id="setCpu"> 안정 우선 (그래픽 칩 대신 CPU로 만들기 · 느림)</label>
+      <input type="checkbox" id="setCpu" hidden>
       <button id="previewBtn" class="ghost">미리듣기</button>
     </fieldset>
 
