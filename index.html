@@ -43,6 +43,7 @@
     <button id="backBtn" class="icon-btn" aria-label="목록으로">‹</button>
     <h1 id="docTitle" class="doc-head"></h1>
     <button id="origBtn" class="icon-btn small" aria-label="원본 보기" title="원본 보기">원본</button>
+    <button id="tocBtn" class="icon-btn small" aria-label="목차" title="목차 (T)">목차</button>
     <button id="notesBtn" class="icon-btn small" aria-label="노트" title="형광펜·메모 모아 보기">노트</button>
     <button id="fontDown" class="icon-btn small" aria-label="글자 작게">가−</button>
     <button id="fontUp" class="icon-btn small" aria-label="글자 크게">가+</button>
@@ -51,7 +52,7 @@
   <main id="content"></main>
   <div id="jobBar" class="job-bar" hidden><span id="jobText"></span><span id="jobBtns"></span></div>
   <footer class="player">
-    <div id="status" class="status"></div>
+    <div class="status-row"><div id="status" class="status"></div><button id="timerBtn" class="timer-btn">타이머</button></div>
     <div id="bufInfo" class="status buf"></div>
     <div class="controls">
       <button id="hlBtn" class="tool" aria-label="지금 문장에 형광펜" title="형광펜 (H)"><span class="hl-swatch"></span>형광펜</button>
@@ -129,6 +130,7 @@
       <label class="check"><input type="checkbox" id="f_noteMarks"> 각주 번호 (윗첨자 등)</label>
       <label class="check"><input type="checkbox" id="f_numeric"> 숫자·기호만 있는 줄 (표, 수식)</label>
       <label class="check"><input type="checkbox" id="f_langSwitch"> 영어 구간은 영어 음성으로</label>
+      <button id="dictBtn" class="ghost">발음 사전 편집</button>
       <label>각주
         <select id="setNote">
           <option value="skip">건너뛰기</option>
@@ -164,6 +166,38 @@
     </fieldset>
 
     <div class="sheet-foot"><button id="setClose" class="primary">닫기</button></div>
+  </form>
+</dialog>
+
+<dialog id="tocDlg">
+  <form method="dialog" class="sheet">
+    <h2>목차</h2>
+    <p id="tocEmpty" class="hint">이 문서에서 절 제목을 찾지 못했습니다.</p>
+    <ul id="tocList" class="toc-list"></ul>
+    <div class="sheet-foot"><button id="tocSkip" class="ghost">지금 절 건너뛰기</button><button id="tocClose" class="primary">닫기</button></div>
+  </form>
+</dialog>
+
+<dialog id="timerDlg">
+  <form method="dialog" class="sheet">
+    <h2>타이머</h2>
+    <p class="hint">정한 때가 되면 재생을 멈춥니다. 다른 앱을 쓰는 중에도 그 지점에서 멈춥니다.</p>
+    <div class="timer-grid">
+      <button class="ghost" data-t="time:15">15분</button><button class="ghost" data-t="time:30">30분</button>
+      <button class="ghost" data-t="time:45">45분</button><button class="ghost" data-t="time:60">60분</button>
+      <button class="ghost" data-t="section:0">이 절이 끝나면</button><button class="ghost" data-t="doc:0">문서가 끝나면</button>
+    </div>
+    <div class="sheet-foot"><button class="ghost danger" data-t="off:0">타이머 끄기</button></div>
+  </form>
+</dialog>
+
+<dialog id="dictDlg">
+  <form method="dialog" class="sheet">
+    <h2>발음 사전</h2>
+    <p class="hint">본문의 글자를 지정한 소리로 바꿔 읽습니다. 영문은 낱말 단위로만 바꿉니다. 대소문자를 구분합니다.</p>
+    <div id="dictRows" class="dict-rows"></div>
+    <button id="dictAdd" class="ghost">+ 항목 추가</button>
+    <div class="sheet-foot"><button id="dictCancel" class="ghost">취소</button><button id="dictSave" class="primary">저장</button></div>
   </form>
 </dialog>
 

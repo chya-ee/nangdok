@@ -1,6 +1,6 @@
 // 낭독 — 논문을 소리 내어 읽어 주는 웹앱
 import { parseFile, parseText, getPdfjs, pdfOpts, loadScript, getZip, LIBS } from './parsers.js';
-import { prepareBlock, chunkForSynth, DEFAULT_FILTERS, matterSkips, noteRefs, noteNumber, noteBody } from './textproc.js';
+import { prepareBlock, chunkForSynth, DEFAULT_FILTERS, matterSkips, noteRefs, noteNumber, noteBody, compileDict, DEFAULT_DICT, looksLikeHeading } from './textproc.js';
 import { encodeWav } from './engine.js';
 import { ensureLame, encodeMp3, mp3Duration } from './mp3.js';
 import * as store from './store.js';
@@ -10,12 +10,12 @@ const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const parseXml = s => new DOMParser().parseFromString(s, 'application/xml');
 const ENGINE_VER = 'st3-v1';
-export const APP_VERSION = '0.4.2';
+export const APP_VERSION = '0.5.0';
 const VOICE_NAMES = { F1: '여성 1', F2: '여성 2', F3: '여성 3', F4: '여성 4', F5: '여성 5', M1: '남성 1', M2: '남성 2', M3: '남성 3', M4: '남성 4', M5: '남성 5' };
 const RATES = [0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.75, 2.0];
 
 /* ---------- 설정 ---------- */
-const DEFAULTS = { engine: 'supertonic', voice: 'F1', steps: 8, kbps: 48, rate: 1.0, noteMode: 'skip', tableMode: 'skip', fontSize: 18, filters: { ...DEFAULT_FILTERS } };
+const DEFAULTS = { dict: DEFAULT_DICT, engine: 'supertonic', voice: 'F1', steps: 8, kbps: 48, rate: 1.0, noteMode: 'skip', tableMode: 'skip', fontSize: 18, filters: { ...DEFAULT_FILTERS } };
 let settings = (() => {
   try {
     const s = JSON.parse(localStorage.getItem('nangdok-settings') || '{}');
@@ -153,7 +153,7 @@ const textOf = sent => sent.parts.map(p => p.t).join('');
 
 function buildPlan() {
   const f = settings.filters;
-  const opts = { noteMarks: doc.kind === 'pdf' };
+  const opts = { noteMarks: doc.kind === 'pdf', dict: compileDict(settings.dict) };
   const mode = settings.noteMode;   // skip | inline | after | tap
   // 각주 모음: 번호 → 본문, 번호 없는 각주는 문단별로
   noteMap = new Map();
@@ -192,7 +192,7 @@ function buildPlan() {
       }
       sentences = out;
     }
-    plan.push({ type: b.type, src, page: b.page, sentences });
+    plan.push({ type: b.type, src, page: b.page, sentences, toc: b.type === 'h' || looksLikeHeading(b.text) });
     if (mode === 'after') {
       const refs = [...new Set(sentences.flatMap(s => noteRefs(textOf(s))))].filter(n => noteMap.has(n));
       const list = [...refs.map(n => [n, noteMap.get(n)]), ...(loose.get(src) || []).map(t => ['', t])];
@@ -386,7 +386,8 @@ async function buildSegment(u) {
   const recs = [await unitAudio(...u)];
   const units = [u];
   let total = recs[0].dur || 0;
-  for (let v = after(u); v && total < SEG_MAX_SEC && isCached(...v); v = after(v)) {
+  const lim = timerLimit(u);   // 타이머가 있으면 그 지점에서 파일을 끝낸다(다른 앱을 쓰는 중에도 정확히 멈추도록)
+  for (let v = after(u); v && total < Math.min(SEG_MAX_SEC, lim.sec) && isCached(...v) && (lim.block == null || v[0] < lim.block); v = after(v)) {
     const r = await getRec(unitKey(...v));
     if (!r) break;
     recs.push(r); units.push(v); total += r.dur;
@@ -501,13 +502,14 @@ function updateBuffer() {
   for (let v = after(seg.end); v && isCached(...v); v = after(v)) ahead += (recCache.get(unitKey(...v))?.dur || 0) / rate;
   const fmt = x => x < 60 ? Math.ceil(x) + '초' : Math.floor(x / 60) + '분';
   const sp = genSpeed();
-  el.textContent = `다른 앱을 써도 계속 들리는 분량 약 ${fmt(left)} · 만들어 둔 분량 약 ${fmt(ahead)}` + (sp ? ` · 생성 속도 재생의 ${sp.toFixed(1)}배` : '');
+  el.textContent = (timer ? `⏲ ${timer.kind === 'time' ? Math.max(0, Math.ceil((timer.until - Date.now()) / 60000)) + '분 뒤' : timer.label + '에서'} 멈춤 · ` : '') + `다른 앱을 써도 계속 들리는 분량 약 ${fmt(left)} · 만들어 둔 분량 약 ${fmt(ahead)}` + (sp ? ` · 생성 속도 재생의 ${sp.toFixed(1)}배` : '');
 }
 let warnedDevice = false;
 
 audio.addEventListener('ended', () => {
   if (!playing || !seg) return;
   const n = after(seg.end);
+  if (timerDue(n)) return;
   if (!n) { stop(); toast('끝까지 읽었습니다.'); return; }
   play(n[0], n[1]);
 });
@@ -554,6 +556,7 @@ function speakWithDevice(i, si, my) {
     if (s >= sents.length) {
       const n = nextSpeakable(i + 1);
       if (n < 0) { stop(); toast('끝까지 읽었습니다.'); return; }
+      if (timerDue([n, 0])) return;
       play(n, 0); return;
     }
     cur = { block: i, sent: s };
@@ -773,7 +776,7 @@ function showNote(n) {
 async function speakAside(text) {
   const resume = playing;
   pause();
-  const sents = prepareBlock({ text }, settings.filters, {});
+  const sents = prepareBlock({ text }, settings.filters, { dict: compileDict(settings.dict) });
   try {
     if (useSupertonic()) {
       const pieces = [];
@@ -1035,6 +1038,104 @@ async function exportMp3() {
   showJob(`MP3 준비 완료 (${mb}MB)`, [['저장하기', () => saveFile(blob, name), 'primary small'], ['닫기', () => showJob('')]]);
 }
 
+/* ---------- 목차 ---------- */
+const tocItems = () => plan.map((it, i) => ({ it, i })).filter(x => x.it.toc && x.it.sentences.length);
+const sectionEnd = i => { for (let k = i + 1; k < plan.length; k++) if (plan[k].toc) return k; return plan.length; };
+function currentSection() { let s = -1; for (const { i } of tocItems()) { if (i <= cur.block) s = i; else break; } return s; }
+function openToc() {
+  const ul = $('#tocList');
+  ul.innerHTML = '';
+  const items = tocItems();
+  $('#tocEmpty').hidden = items.length > 0;
+  const now = currentSection();
+  for (const { it, i } of items) {
+    const li = document.createElement('li');
+    li.className = i === now ? 'now' : '';
+    li.textContent = textOf(it.sentences[0]) + (it.sentences.length > 1 ? ' …' : '');
+    li.onclick = () => { $('#tocDlg').close(); goBlock(i); };
+    ul.appendChild(li);
+  }
+  $('#tocDlg').showModal();
+  ul.querySelector('.now')?.scrollIntoView({ block: 'center' });
+}
+function goBlock(i) {
+  cur = { block: i, sent: 0 };
+  if (playing) play(i, 0); else { highlight(i, 0, true); savePos(); }
+}
+function skipSection() {
+  const e = sectionEnd(Math.max(cur.block, currentSection()));
+  if (e >= plan.length) { toast('마지막 절입니다.'); return; }
+  goBlock(e);
+}
+
+/* ---------- 타이머 ---------- */
+let timer = null;   // { kind: 'time'|'section'|'doc', until(ms), block }
+function setTimer(kind, min) {
+  if (!kind) timer = null;
+  else if (kind === 'time') timer = { kind, until: Date.now() + min * 60000, label: `${min}분` };
+  else if (kind === 'section') timer = { kind, block: sectionEnd(Math.max(cur.block, currentSection())), label: '이 절 끝' };
+  else timer = { kind, block: plan.length, label: '문서 끝' };
+  $('#timerDlg').open && $('#timerDlg').close();
+  renderTimer();
+  toast(timer ? `타이머: ${timer.label}에서 멈춥니다.` : '타이머를 껐습니다.', 2000);
+  if (playing && useSupertonic()) play(cur.block, cur.sent, Math.max(0, audio.currentTime - (seg?.marks.find(m => m.i === cur.block && m.si === cur.sent)?.t0 || 0)));
+}
+function timerLimit(u) {
+  if (!timer) return { sec: Infinity, block: null };
+  if (timer.kind === 'time') return { sec: Math.max(1, (timer.until - Date.now()) / 1000 * (settings.rate || 1)), block: null };
+  return { sec: Infinity, block: timer.block };
+}
+// 다음 문장 n으로 넘어가기 전에 타이머가 끝났는지 확인
+function timerDue(n) {
+  if (!timer || !n) return false;
+  const due = timer.kind === 'time' ? Date.now() >= timer.until - 1500 : n[0] >= timer.block;
+  if (!due) return false;
+  const label = timer.label;
+  timer = null; renderTimer();
+  stop();
+  if (n) { cur = { block: n[0], sent: n[1] }; highlight(n[0], n[1], true); savePos(); }
+  toast(`타이머(${label})로 멈췄습니다.`, 4000);
+  return true;
+}
+function renderTimer() {
+  const b = $('#timerBtn');
+  if (!timer) { b.textContent = '타이머'; b.classList.remove('on'); return; }
+  b.classList.add('on');
+  b.textContent = timer.kind === 'time' ? `⏲ ${Math.max(0, Math.ceil((timer.until - Date.now()) / 60000))}분` : `⏲ ${timer.label}`;
+}
+setInterval(() => {
+  if (!timer) return;
+  renderTimer();
+  if (timer.kind === 'time' && playing && Date.now() >= timer.until) timerDue([cur.block, cur.sent]);
+}, 15000);
+
+/* ---------- 발음 사전 ---------- */
+function openDict() {
+  const box = $('#dictRows');
+  box.innerHTML = '';
+  const addRow = (e = { from: '', to: '' }) => {
+    const row = document.createElement('div');
+    row.className = 'dict-row';
+    row.innerHTML = '<input type="text" class="d-from" placeholder="원래 글자 (예: STS)"><span>→</span><input type="text" class="d-to" placeholder="읽을 소리 (예: 에스티에스)"><button class="icon-btn small" aria-label="지우기">✕</button>';
+    row.querySelector('.d-from').value = e.from; row.querySelector('.d-to').value = e.to;
+    row.querySelector('button').onclick = ev => { ev.preventDefault(); row.remove(); };
+    box.appendChild(row);
+  };
+  (settings.dict || []).forEach(addRow);
+  $('#dictAdd').onclick = e => { e.preventDefault(); addRow(); box.lastChild.querySelector('input').focus(); };
+  $('#dictDlg').showModal();
+}
+function saveDict() {
+  settings.dict = $$('#dictRows .dict-row').map(r => ({ from: r.querySelector('.d-from').value.trim(), to: r.querySelector('.d-to').value.trim() })).filter(e => e.from);
+  saveSettings();
+  if (doc && !$('#reader').hidden) {
+    const wasPlaying = playing; pause();
+    buildPlan(); renderDoc(); highlight(cur.block, cur.sent, true);
+    if (wasPlaying) play();
+  }
+  toast('발음 사전을 저장했습니다. 바뀐 문장은 새로 만들어 읽습니다.', 3000);
+}
+
 /* ---------- 업데이트 기록 ---------- */
 function openChangelog() {
   const box = $('#logList');
@@ -1147,6 +1248,14 @@ function wire() {
   $('#noteClose').onclick = e => { e.preventDefault(); $('#noteDlg').close(); };
   $('#mp3Btn').onclick = e => { e.preventDefault(); exportMp3(); };
   $('#logBtn').onclick = e => { e.preventDefault(); openChangelog(); };
+  $('#tocBtn').onclick = () => openToc();
+  $('#tocClose').onclick = e => { e.preventDefault(); $('#tocDlg').close(); };
+  $('#tocSkip').onclick = e => { e.preventDefault(); $('#tocDlg').close(); skipSection(); };
+  $('#timerBtn').onclick = () => $('#timerDlg').showModal();
+  $$('#timerDlg [data-t]').forEach(b => b.onclick = e => { e.preventDefault(); const [k, m] = b.dataset.t.split(':'); setTimer(k === 'off' ? null : k, +m); });
+  $('#dictBtn').onclick = e => { e.preventDefault(); $('#settings').close(); openDict(); };
+  $('#dictSave').onclick = e => { e.preventDefault(); saveDict(); $('#dictDlg').close(); };
+  $('#dictCancel').onclick = e => { e.preventDefault(); $('#dictDlg').close(); };
   $('#logClose').onclick = e => { e.preventDefault(); $('#logDlg').close(); };
   // 길게 누르거나 두 번 누르면 형광펜
   let pressTimer = null, pressed = false;
@@ -1179,6 +1288,7 @@ function wire() {
     else if (e.key === 'ArrowLeft') jump(-1);
     else if (e.key === 'h' || e.key === 'ㅗ') toggleHighlight();
     else if (e.key === 'm' || e.key === 'ㅡ') openMemo();
+    else if (e.key === 't' || e.key === 'ㅅ') openToc();
   });
   if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = () => {};
 }

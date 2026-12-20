@@ -234,6 +234,7 @@ export function prepareBlock(block, f, opts = {}) {
     speak = speak.replace(/\s+([,.;:!?])/g, '$1').replace(/\s{2,}/g, ' ').trim();
     if (f.numeric && isNumericLine(speak)) return { parts: [{ t: s, skip: true }], runs: [] };
     if (!/[가-힣A-Za-z0-9]/.test(speak)) return { parts: parts.map(p => ({ t: p.t, skip: true })), runs: [] };
+    if (opts.dict) speak = applyDict(speak, opts.dict);
     return { parts, runs: langRuns(speak, f.langSwitch) };
   });
 }
@@ -251,4 +252,32 @@ export function noteNumber(text) {
 }
 export function noteBody(text) {
   return text.replace(/^\s*(\d{1,3}\s*[)\.]|[⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3}[⁾)]?)\s*/, '');
+}
+
+// 발음 사전: [{from, to}] — 영문·숫자로 된 낱말은 낱말 단위로만 바꾼다
+const esc = t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export function compileDict(entries) {
+  return (entries || []).filter(e => e.from && e.from.trim()).map(e => {
+    const from = e.from.trim();
+    const wordy = /^[A-Za-z0-9]/.test(from), wordyEnd = /[A-Za-z0-9]$/.test(from);
+    const re = new RegExp((wordy ? '(?<![A-Za-z0-9])' : '') + esc(from) + (wordyEnd ? '(?![A-Za-z0-9])' : ''), 'g');
+    return { re, to: e.to || '' };
+  });
+}
+export function applyDict(text, compiled) {
+  for (const { re, to } of compiled) text = text.replace(re, to);
+  return text.replace(/\s{2,}/g, ' ').trim();
+}
+export const DEFAULT_DICT = [
+  { from: 'STS', to: '에스티에스' },
+  { from: 'et al.', to: '외' },
+  { from: 'cf.', to: '참조' },
+  { from: 'Callon', to: '칼롱' },
+];
+
+// 절 제목처럼 보이는 짧은 문단(번호로 시작하고 문장으로 끝나지 않음)
+export function looksLikeHeading(text) {
+  const t = text.trim();
+  if (t.length > 60 || /[.?!]["”’)]?$/.test(t) && /다\.$/.test(t)) return false;
+  return /^([IVX]+\.|\d+(\.\d+)*\.?\)?|[가-하]\.|[①-⑳]|제\s?\d+\s?[장절])\s*\S/.test(t) || /^[<〈《【].{1,40}[>〉》】]$/.test(t);
 }
