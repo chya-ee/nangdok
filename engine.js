@@ -77,23 +77,70 @@ export class Supertonic {
     for (let i = 0; i < xt.length; i++) xt[i] = randn();
     const lmaskT = new T('float32', new Float32Array(L).fill(1), [1, 1, L]);
     const totT = new T('float32', new Float32Array([totalStep]), [1]);
-
-    for (let step = 0; step < totalStep; step++) {
-      const out = await this.s.est.run({
-        noisy_latent: new T('float32', xt, [1, D, L]),
-        text_emb: textEmb,
-        style_ttl: style.ttl,
-        latent_mask: lmaskT,
-        text_mask: maskT,
-        current_step: new T('float32', new Float32Array([step]), [1]),
-        total_step: totT,
-      });
-      xt = Float32Array.from(out.denoised_latent.data);
-    }
-    const vocOut = await this.s.voc.run({ latent: new T('float32', xt, [1, D, L]) });
-    const wav = vocOut.wav_tts.data;
+    const wav = await this.denoise(xt, [1, D, L], textEmb, style.ttl, lmaskT, maskT, totT, totalStep, 1);
     const keep = Math.min(wav.length, wavLen > 0 ? wavLen : wav.length);
     return Float32Array.from(wav.subarray ? wav.subarray(0, keep) : wav.slice(0, keep));
+  }
+
+  // 잡음 제거 반복 + 보코더. 중간 결과는 텐서 그대로 넘겨서(WebGPU면 그래픽 메모리에 둔 채) 복사를 줄인다.
+  async denoise(xt, dims, textEmb, ttl, lmaskT, maskT, totT, totalStep, B) {
+    const T = this.ort.Tensor;
+    let xtT = new T('float32', xt, dims);
+    for (let step = 0; step < totalStep; step++) {
+      const out = await this.s.est.run({
+        noisy_latent: xtT, text_emb: textEmb, style_ttl: ttl, latent_mask: lmaskT, text_mask: maskT,
+        current_step: new T('float32', new Float32Array(B).fill(step), [B]), total_step: totT,
+      });
+      if (xtT.location === 'gpu-buffer') xtT.dispose();
+      xtT = out.denoised_latent;
+    }
+    const vo = await this.s.voc.run({ latent: xtT });
+    if (xtT.location === 'gpu-buffer') xtT.dispose();
+    const w = vo.wav_tts;
+    return w.location === 'gpu-buffer' ? await w.getData(true) : w.data;
+  }
+
+  // 여러 덩어리를 한 번에 합성(배치). 그래픽 칩을 더 꽉 채워 쓰므로 하나씩보다 빠르다.
+  // items: [{text, lang}] → Float32Array[]
+  async synthBatch(items, voice, totalStep = 8, speed = 1.0) {
+    if (items.length === 1) return [await this.synth(items[0].text, items[0].lang, voice, totalStep, speed)];
+    const T = this.ort.Tensor;
+    const B = items.length;
+    const texts = items.map(it => preprocess(it.text, it.lang));
+    const N = Math.max(...texts.map(t => t.length));
+    const ids = new BigInt64Array(B * N);
+    const tmask = new Float32Array(B * N);
+    texts.forEach((p, b) => {
+      for (let j = 0; j < p.length; j++) {
+        const cp = p.codePointAt(j);
+        ids[b * N + j] = BigInt(cp < this.indexer.length ? this.indexer[cp] : -1);
+        tmask[b * N + j] = 1;
+      }
+    });
+    const idsT = new T('int64', ids, [B, N]);
+    const maskT = new T('float32', tmask, [B, 1, N]);
+    const st = this.styles[voice] || Object.values(this.styles)[0];
+    const rep = (arr, n) => { const o = new Float32Array(arr.length * n); for (let k = 0; k < n; k++) o.set(arr, k * arr.length); return o; };
+    const ttl = new T('float32', rep(st.ttl, B), [B, st.ttlDims[1], st.ttlDims[2]]);
+    const dp = new T('float32', rep(st.dp, B), [B, st.dpDims[1], st.dpDims[2]]);
+
+    const dur = Array.from((await this.s.dp.run({ text_ids: idsT, style_dp: dp, text_mask: maskT })).duration.data).map(d => d / speed);
+    const textEmb = (await this.s.enc.run({ text_ids: idsT, style_ttl: ttl, text_mask: maskT })).text_emb;
+
+    const chunk = this.cfg.ae.base_chunk_size * this.cfg.ttl.chunk_compress_factor;
+    const D = this.cfg.ttl.latent_dim * this.cfg.ttl.chunk_compress_factor;
+    const wavLens = dur.map(d => Math.floor(d * this.sampleRate));
+    const lats = wavLens.map(w => Math.max(1, Math.ceil(w / chunk)));
+    const L = Math.max(...lats);
+    const lmask = new Float32Array(B * L);
+    lats.forEach((n, b) => lmask.fill(1, b * L, b * L + n));
+    let xt = new Float32Array(B * D * L);
+    for (let b = 0; b < B; b++) for (let d = 0; d < D; d++) for (let l = 0; l < lats[b]; l++) xt[(b * D + d) * L + l] = randn();
+    const lmaskT = new T('float32', lmask, [B, 1, L]);
+    const totT = new T('float32', new Float32Array(B).fill(totalStep), [B]);
+    const wav = await this.denoise(xt, [B, D, L], textEmb, ttl, lmaskT, maskT, totT, totalStep, B);
+    const per = wav.length / B;
+    return wavLens.map((w, b) => Float32Array.from(wav.subarray ? wav.subarray(b * per, b * per + Math.min(w, per)) : wav.slice(b * per, b * per + Math.min(w, per))));
   }
 }
 

@@ -9,7 +9,7 @@ const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const parseXml = s => new DOMParser().parseFromString(s, 'application/xml');
 const ENGINE_VER = 'st3-v1';
-export const APP_VERSION = '0.3.1';
+export const APP_VERSION = '0.4.0';
 const VOICE_NAMES = { F1: '여성 1', F2: '여성 2', F3: '여성 3', F4: '여성 4', F5: '여성 5', M1: '남성 1', M2: '남성 2', M3: '남성 3', M4: '남성 4', M5: '남성 5' };
 const RATES = [0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.75, 2.0];
 
@@ -33,10 +33,11 @@ function startWorker() {
   worker.onmessage = e => {
     const m = e.data;
     if (m.type === 'audio') { pending.get(m.id)?.ok({ wav: m.wav, sr: m.sr }); pending.delete(m.id); }
+    else if (m.type === 'audioBatch') { pending.get(m.id)?.ok({ wavs: m.wavs, sr: m.sr }); pending.delete(m.id); }
     else if (m.type === 'synth-error') { pending.get(m.id)?.fail(new Error(m.msg)); pending.delete(m.id); }
     else if (m.type === 'progress') setModel('downloading', { p: m.p });
     else if (m.type === 'loading') setModel('loading');
-    else if (m.type === 'ready') setModel('ready', { backend: m.backend });
+    else if (m.type === 'ready') setModel('ready', { backend: m.backend, batch: +(localStorage.getItem('nangdok-batch') || 0) || m.batch || 1 });
     else if (m.type === 'need-download') setModel('need');
     else if (m.type === 'error') { setModel('error', { err: m.msg }); toast('음성 모델 오류: ' + m.msg); }
     else if (m.type === 'log') console.log('[tts]', m.msg);
@@ -56,6 +57,26 @@ function synth(text, lang) {
     pending.set(id, { ok, fail });
     worker.postMessage({ type: 'synth', id, text, lang, voice: settings.voice, steps: settings.steps });
   });
+}
+function synthBatchMsg(items) {
+  return new Promise((ok, fail) => {
+    const id = ++reqId;
+    pending.set(id, { ok, fail });
+    worker.postMessage({ type: 'synthBatch', id, items, voice: settings.voice, steps: settings.steps });
+  });
+}
+// 여러 덩어리 합성: 기기에서 배치가 빠르면 길이가 비슷한 것끼리 묶어서 보낸다
+async function synthMany(items) {
+  const out = new Array(items.length);
+  const B = model.batch || 1;
+  if (B <= 1) { for (let k = 0; k < items.length; k++) out[k] = (await synth(items[k].text, items[k].lang)).wav; return out; }
+  const order = items.map((_, k) => k).sort((a, b) => items[a].text.length - items[b].text.length);
+  for (let g = 0; g < order.length; g += B) {
+    const idx = order.slice(g, g + B);
+    const r = await synthBatchMsg(idx.map(k => items[k]));
+    idx.forEach((k, j) => { out[k] = r.wavs[j]; });
+  }
+  return out;
 }
 function setModel(state, extra = {}) {
   model = { ...model, state, ...extra };
@@ -247,46 +268,92 @@ let cachedKeys = new Set();
 async function loadCachedKeys() { cachedKeys = new Set(doc ? await store.audioKeys(doc.id) : []); }
 const isCached = (i, si) => cachedKeys.has(unitKey(i, si));
 
-// 문장 하나의 음성을 만들거나 보관함에서 꺼낸다 → { key, blob(MP3), dur }
-const inflight = new Map();
-function unitAudio(i, si) {
-  const key = unitKey(i, si);
-  if (inflight.has(key)) return inflight.get(key);
-  const p = (async () => {
-    const hit = await store.getAudio(key);
-    if (hit && hit.dur) return hit;
-    const lame = await ensureLame();
-    const runs = plan[i].sentences[si].runs;
-    const pieces = [];
-    let t = 0, sr = 44100;
-    const silence = sec => { const n = Math.round(sec * sr); pieces.push(new Float32Array(n)); t += n; };
-    for (let ri = 0; ri < runs.length; ri++) {
-      const chunks = chunkForSynth(runs[ri].text, runs[ri].lang);
-      for (let ci = 0; ci < chunks.length; ci++) {
-        const last = ri === runs.length - 1 && ci === chunks.length - 1;
-        let txt = chunks[ci];
-        if (!last && !/[,.;:!?]$/.test(txt)) txt += ',';
-        const out = await synth(txt, runs[ri].lang);
-        sr = out.sr;
-        pieces.push(out.wav); t += out.wav.length;
-        if (!last) silence(0.08);
-      }
-    }
-    const endOfBlock = si === lastSpeakableSent(i);
-    silence(plan[i].type === 'h' ? 0.7 : endOfBlock ? 0.55 : 0.3);
-    const all = new Float32Array(t);
-    let o = 0;
-    for (const x of pieces) { all.set(x, o); o += x.length; }
-    const bytes = encodeMp3(all, settings.kbps, lame);
-    const rec = { key, docId: doc.id, blob: new Blob([bytes], { type: 'audio/mpeg' }), dur: mp3Duration(bytes) };
-    await store.putAudio(rec).catch(e => console.warn('저장 실패', e));
-    cachedKeys.add(key);
-    return rec;
-  })();
-  inflight.set(key, p);
-  p.finally(() => inflight.delete(key));
-  return p;
+// 생성 속도 측정(화면에 있을 때만): 만든 음성 길이 ÷ 걸린 시간
+const speedMeter = { audio: 0, wall: 0, chars: 0 };
+const genSpeed = () => speedMeter.wall > 3 ? speedMeter.audio / speedMeter.wall : 0;
+const secPerChar = () => speedMeter.chars > 200 ? speedMeter.wall / speedMeter.chars : null;
+
+// 음성 기록을 메모리에도 들고 있어, 재생 파일을 이어 붙일 때 보관함을 매번 읽지 않는다
+const recCache = new Map();
+async function getRec(key) {
+  if (recCache.has(key)) return recCache.get(key);
+  const r = await store.getAudio(key);
+  if (r && r.dur) recCache.set(key, r);
+  return r && r.dur ? r : null;
 }
+
+// 여러 문장의 음성을 한꺼번에 만든다(배치 합성). 이미 만든 문장은 꺼내 온다 → rec[]
+const inflight = new Map();
+function makeUnits(units) {
+  const keys = units.map(u => unitKey(...u));
+  const todo = [];
+  const result = keys.map((key, k) => {
+    if (inflight.has(key)) return inflight.get(key);
+    let ok, fail;
+    const p = new Promise((a, b) => { ok = a; fail = b; });
+    inflight.set(key, p);
+    p.catch(() => {}).finally(() => inflight.delete(key));
+    todo.push({ u: units[k], key, ok, fail });
+    return p;
+  });
+  if (todo.length) (async () => {
+    const need = [];
+    for (const t of todo) { const hit = await getRec(t.key); if (hit) t.ok(hit); else need.push(t); }
+    if (!need.length) return;
+    try {
+      const lame = await ensureLame();
+      // 각 문장을 합성 덩어리로 나눈다
+      const items = [], plans = [];
+      for (const t of need) {
+        const [i, si] = t.u;
+        const runs = plan[i].sentences[si].runs;
+        const parts = [];
+        runs.forEach((r, ri) => {
+          const chunks = chunkForSynth(r.text, r.lang);
+          chunks.forEach((c, ci) => {
+            const last = ri === runs.length - 1 && ci === chunks.length - 1;
+            const txt = !last && !/[,.;:!?]$/.test(c) ? c + ',' : c;
+            parts.push({ idx: items.length, last });
+            items.push({ text: txt, lang: r.lang });
+          });
+        });
+        plans.push(parts);
+      }
+      const visible = !document.hidden;
+      const t0 = performance.now();
+      const wavs = await synthMany(items);
+      const wall = (performance.now() - t0) / 1000;
+      const sr = 44100;
+      let audioSec = 0;
+      for (let n = 0; n < need.length; n++) {
+        const { u: [i, si], key } = need[n];
+        const pieces = [];
+        let len = 0;
+        const silence = sec => { const z = new Float32Array(Math.round(sec * sr)); pieces.push(z); len += z.length; };
+        for (const part of plans[n]) {
+          pieces.push(wavs[part.idx]); len += wavs[part.idx].length;
+          if (!part.last) silence(0.08);
+        }
+        silence(plan[i].type === 'h' ? 0.7 : si === lastSpeakableSent(i) ? 0.55 : 0.3);
+        const all = new Float32Array(len);
+        let o = 0;
+        for (const x of pieces) { all.set(x, o); o += x.length; }
+        audioSec += len / sr;
+        const bytes = encodeMp3(all, settings.kbps, lame);
+        const rec = { key, docId: doc.id, blob: new Blob([bytes], { type: 'audio/mpeg' }), dur: mp3Duration(bytes) };
+        await store.putAudio(rec).catch(e => console.warn('저장 실패', e));
+        recCache.set(key, rec); cachedKeys.add(key);
+        need[n].ok(rec);
+      }
+      if (visible && !document.hidden) {
+        speedMeter.audio += audioSec; speedMeter.wall += wall;
+        speedMeter.chars += items.reduce((a, it) => a + it.text.length, 0);
+      }
+    } catch (e) { for (const t of need) t.fail(e); }
+  })();
+  return Promise.all(result);
+}
+const unitAudio = async (i, si) => (await makeUnits([[i, si]]))[0];
 
 /* ---------- 재생: 만들어 둔 문장들을 MP3 하나로 이어 붙여 재생 ----------
    한 파일이 끝날 때까지는 코드가 돌지 않아도 되므로, 아이폰에서 다른 앱을 써도 계속 들린다. */
@@ -315,8 +382,8 @@ async function buildSegment(u) {
   const units = [u];
   let total = recs[0].dur || 0;
   for (let v = after(u); v && total < SEG_MAX_SEC && isCached(...v); v = after(v)) {
-    const r = await store.getAudio(unitKey(...v));
-    if (!r || !r.dur) break;
+    const r = await getRec(unitKey(...v));
+    if (!r) break;
     recs.push(r); units.push(v); total += r.dur;
   }
   const marks = [];
@@ -388,9 +455,9 @@ function tick() {
 }
 function cachedRunAfter(u) { let n = 0, v = after(u); while (v && isCached(...v)) { n++; v = after(v); } return n; }
 async function maybeExtend(m, t) {
-  if (document.visibilityState !== 'visible' || Date.now() - lastExtend < 20000) return;
+  if (document.visibilityState !== 'visible' || Date.now() - lastExtend < 8000) return;
   const remaining = seg.dur - t;
-  if (remaining > SEG_MAX_SEC * 0.5 || cachedRunAfter(seg.end) < 8) return;
+  if (remaining > SEG_MAX_SEC * 0.5 || cachedRunAfter(seg.end) < 2) return;
   lastExtend = Date.now();
   const my = token;
   const s = await buildSegment([m.i, m.si]);
@@ -400,20 +467,21 @@ async function maybeExtend(m, t) {
   await startSegment(s, now - m.t0, my);
 }
 
-// 재생하는 동안 앞쪽 문장을 계속 만들어 둔다(앱이 화면에 있을 때만 동작)
-const AHEAD_SEC = 90 * 60;
+// 재생하는 동안 앞쪽 문장을 문서 끝까지 계속 만들어 둔다(앱이 화면에 있을 때만 동작)
+let aheadRunning = 0;
 async function generateAhead(my) {
-  let ahead = 0;
-  for (let v = after([cur.block, cur.sent]); v; v = after(v)) {
-    if (my !== token || !playing) return;
-    if (!isCached(...v)) {
-      try { await unitAudio(...v); } catch { return; }
+  if (aheadRunning === my) return;
+  aheadRunning = my;
+  try {
+    for (;;) {
+      if (my !== token || !playing) return;
+      const group = [];
+      for (let v = after([cur.block, cur.sent]); v && group.length < Math.max(1, model.batch || 1); v = after(v)) if (!isCached(...v)) group.push(v);
+      if (!group.length) return;
+      try { await makeUnits(group); } catch { return; }
       updateBuffer();
     }
-    const r = await store.getAudio(unitKey(...v));
-    ahead += r?.dur || 0;
-    if (ahead > AHEAD_SEC) return;
-  }
+  } finally { if (aheadRunning === my) aheadRunning = 0; }
 }
 
 // 지금 재생 파일에 남은 시간 = 다른 앱으로 넘어가도 들을 수 있는 분량
@@ -422,8 +490,13 @@ function updateBufferThrottled() { if (Date.now() - bufTimer > 2000) { bufTimer 
 function updateBuffer() {
   const el = $('#bufInfo');
   if (!seg || !playing || !useSupertonic()) { el.textContent = ''; return; }
-  const left = Math.max(0, (seg.dur - audio.currentTime) / (settings.rate || 1));
-  el.textContent = `다른 앱을 써도 계속 들리는 분량: 약 ${left < 60 ? Math.ceil(left) + '초' : Math.floor(left / 60) + '분'}`;
+  const rate = settings.rate || 1;
+  const left = Math.max(0, (seg.dur - audio.currentTime) / rate);
+  let ahead = left;
+  for (let v = after(seg.end); v && isCached(...v); v = after(v)) ahead += (recCache.get(unitKey(...v))?.dur || 0) / rate;
+  const fmt = x => x < 60 ? Math.ceil(x) + '초' : Math.floor(x / 60) + '분';
+  const sp = genSpeed();
+  el.textContent = `다른 앱을 써도 계속 들리는 분량 약 ${fmt(left)} · 만들어 둔 분량 약 ${fmt(ahead)}` + (sp ? ` · 생성 속도 재생의 ${sp.toFixed(1)}배` : '');
 }
 let warnedDevice = false;
 
@@ -578,21 +651,20 @@ async function runAll(kind) {
   const label = kind === 'mp3' ? 'MP3 만드는 중' : '음성 미리 만드는 중';
   const units = [];
   for (let u = nextUnit(0, 0); u; u = nextUnit(u[0], u[1] + 1)) units.push(u);
-  const todo = units.filter(u => !isCached(...u)).length;
-  let made = 0, madeTime = 0, ok = true;
+  const todoChars = units.filter(u => !isCached(...u)).reduce((a, u) => a + textOf(plan[u[0]].sentences[u[1]]).length, 0);
+  let doneChars = 0, ok = true;
   const recs = [];
-  for (let k = 0; k < units.length; k++) {
+  const G = Math.max(4, (model.batch || 1) * 2);
+  for (let k = 0; k < units.length; k += G) {
     if (job.stop || doc !== myDoc) { ok = false; break; }
-    const fresh = !isCached(...units[k]);
-    const t0 = performance.now();
-    try { recs.push(await unitAudio(...units[k])); }
+    const group = units.slice(k, k + G);
+    for (const u of group) if (!isCached(...u)) doneChars += textOf(plan[u[0]].sentences[u[1]]).length;
+    try { recs.push(...await makeUnits(group)); }
     catch (e) { toast('생성 실패: ' + e.message, 5000); ok = false; break; }
-    if (fresh) { made++; madeTime += performance.now() - t0; }
-    if (k % 3 === 0 || k === units.length - 1) {
-      const left = made ? (madeTime / made) * (todo - made) / 1000 : null;
-      showJob(`${label} ${k + 1}/${units.length} 문장` + (left != null && todo > made ? ` · 남은 시간 ${fmtLeft(left)}` : '') + ' · 화면을 켜 두세요',
-        [['멈춤', () => { if (job) job.stop = true; }]]);
-    }
+    const spc = secPerChar(), sp = genSpeed();
+    const left = spc ? spc * Math.max(0, todoChars - doneChars) : null;
+    showJob(`${label} ${Math.min(k + G, units.length)}/${units.length} 문장` + (left != null && todoChars > doneChars ? ` · 남은 시간 ${fmtLeft(left)}` : '') +
+      (sp ? ` · 재생의 ${sp.toFixed(1)}배 속도` : '') + ' · 화면을 켜 두세요', [['멈춤', () => { if (job) job.stop = true; }]]);
   }
   keepAwake(false);
   job = null;

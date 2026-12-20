@@ -120,13 +120,15 @@ function parseVoices(bytes) {
   return styles;
 }
 
-async function build(ep) {
+async function build(ep, gpuKeep = true) {
   if (!buffers) buffers = await loadBuffers();
   const opt = { executionProviders: [ep], graphOptimizationLevel: 'all' };
-  const mk = f => ort.InferenceSession.create(buffers[f], opt);
+  const mk = (f, extra = {}) => ort.InferenceSession.create(buffers[f], { ...opt, ...extra });
+  // WebGPU: 잡음 제거 중간 결과와 보코더 입력을 그래픽 메모리에 둔 채 넘긴다
+  const keep = ep === 'webgpu' && gpuKeep ? { preferredOutputLocation: { denoised_latent: 'gpu-buffer' } } : {};
   const sessions = {
     dp: await mk('duration_predictor.onnx'), enc: await mk('text_encoder.onnx'),
-    est: await mk('vector_estimator.onnx'), voc: await mk('vocoder.onnx'),
+    est: await mk('vector_estimator.onnx', keep), voc: await mk('vocoder.onnx'),
   };
   const cfg = JSON.parse(new TextDecoder().decode(buffers['tts.json']));
   const ib = buffers['indexer.bin'];
@@ -150,10 +152,34 @@ async function init(download) {
   post({ type: 'loading' });
   if (self.navigator.gpu) {
     try { await build('webgpu'); await tts.synth('준비.', 'ko', 'F1', 2, 1); }
-    catch (e) { tts = null; post({ type: 'log', msg: 'WebGPU 사용 불가, WASM으로 전환: ' + e.message }); }
+    catch (e) {
+      post({ type: 'log', msg: 'GPU 버퍼 유지 실패, 일반 WebGPU로: ' + e.message });
+      try { await build('webgpu', false); await tts.synth('준비.', 'ko', 'F1', 2, 1); }
+      catch (e2) { tts = null; post({ type: 'log', msg: 'WebGPU 사용 불가, WASM으로 전환: ' + e2.message }); }
+    }
   }
   if (!tts) await build('wasm');
-  post({ type: 'ready', backend });
+  if (backend === 'webgpu') await benchmark();
+  post({ type: 'ready', backend, batch: batchSize, speed: benchSpeed });
+}
+
+// 한 번에 몇 덩어리씩 합성하는 편이 빠른지 기기에서 직접 재 본다
+let batchSize = 1, benchSpeed = 0;
+const BENCH = ['한국 사회에서 연애에 대한 본격적인 관심은 1990년대부터 시작되었다.', '당시 젊은이들의 연애는 독립적인 프로젝트로 여겨졌다.',
+  '이러한 배경 하에서 대학생이 된 세대는 새로운 세대로 주목받았다.', '칼롱은 시장이 경제학에 의해 수행된다고 주장한다.'].map(text => ({ text, lang: 'ko' }));
+async function benchmark() {
+  const steps = 5;
+  try {
+    let t0 = performance.now(), au = 0;
+    for (const it of BENCH) au += (await tts.synth(it.text, it.lang, 'F1', steps, 1)).length;
+    const seq = au / tts.sampleRate / ((performance.now() - t0) / 1000);
+    t0 = performance.now(); au = 0;
+    for (const w of await tts.synthBatch(BENCH, 'F1', steps, 1)) au += w.length;
+    const bat = au / tts.sampleRate / ((performance.now() - t0) / 1000);
+    batchSize = bat > seq * 1.15 ? 4 : 1;
+    benchSpeed = Math.max(seq, bat);
+    post({ type: 'log', msg: `속도 측정: 하나씩 ${seq.toFixed(1)}배, 4개씩 ${bat.toFixed(1)}배 → ${batchSize}개씩` });
+  } catch (e) { batchSize = 1; post({ type: 'log', msg: '배치 합성 불가: ' + e.message }); }
 }
 
 let queue = Promise.resolve();
@@ -171,6 +197,15 @@ self.onmessage = e => {
           wav = await tts.synth(m.text, m.lang, m.voice, m.steps, 1.0);
         }
         post({ type: 'audio', id: m.id, wav, sr: tts.sampleRate }, [wav.buffer]);
+      } catch (err) {
+        post({ type: 'synth-error', id: m.id, msg: String(err.message || err) });
+      }
+    });
+  } else if (m.type === 'synthBatch') {
+    queue = queue.then(async () => {
+      try {
+        const wavs = await tts.synthBatch(m.items, m.voice, m.steps, 1.0);
+        post({ type: 'audioBatch', id: m.id, wavs, sr: tts.sampleRate }, wavs.map(w => w.buffer));
       } catch (err) {
         post({ type: 'synth-error', id: m.id, msg: String(err.message || err) });
       }
