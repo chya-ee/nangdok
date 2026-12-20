@@ -1,7 +1,8 @@
 // 낭독용 텍스트 처리: 괄호 인용·병기 생략, 문장 나누기, 한영 구분
 
 export const DEFAULT_FILTERS = {
-  citation: true,   // (김민수, 2024: 12), (Barad, 2007: 12)
+  citation: true,   // (이승철, 2026: 14), (Barad, 2007: 12)
+  dash: false,      // 대시 사이 삽입구 — 이런 부분 —
   hanja: true,      // 자유주의(自由主義)
   gloss: true,      // 수행성(performativity)
   url: true,        // URL, DOI
@@ -116,6 +117,7 @@ export function markSkips(text, f, opts = {}) {
     if (p.skip) { res.push(p); continue; }
     let re = [];
     if (f.url) re.push(/(https?:\/\/\S+|www\.\S+|doi:\s?\S+|\b10\.\d{4,}\/\S+)/gi);
+    if (f.dash) re.push(/(?:—|―|–|--)[^—―–\n]{1,150}?(?:—|―|–|--)|(?<=\S)\s-\s[^\n]{1,150}?\s-\s(?=\S)/g);   // 대시 사이 삽입구
     if (f.noteMarks) re.push(/[⁽]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+[⁾)]?/g);            // 윗첨자 각주 번호 ²³
     if (f.noteMarks) re.push(/(?<=\S)\*+(?=\s|$)/g);                  // 별표 각주 표시 *, **
     if (f.noteMarks) re.push(/(?<=\S)\s\d{1,2}\)$/g);                   // 제목 끝에 남은 각주 번호 " 1)"
@@ -227,7 +229,8 @@ export function prepareBlock(block, f, opts = {}) {
   const sentences = splitSentences(block.text);
   return sentences.map(s => {
     const parts = markSkips(s, f, opts);
-    let speak = parts.filter(p => !p.skip).map(p => p.t).join('');
+    // 대시 삽입구를 뺀 자리는 띄어 읽는다
+    let speak = parts.map(p => !p.skip ? p.t : /^\s*(—|―|–|--|-\s)/.test(p.t) ? ' ' : '').join('');
     speak = speak.replace(/\s+([,.;:!?])/g, '$1').replace(/\s{2,}/g, ' ').trim();
     if (f.numeric && isNumericLine(speak)) return { parts: [{ t: s, skip: true }], runs: [] };
     if (!/[가-힣A-Za-z0-9]/.test(speak)) return { parts: parts.map(p => ({ t: p.t, skip: true })), runs: [] };
