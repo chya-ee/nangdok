@@ -82,6 +82,7 @@
 <div id="updateBar" class="update-bar" hidden>새 버전이 있습니다. <button id="updateBtn" class="primary small">업데이트</button></div>
 
 <audio id="audio" preload="auto"></audio>
+<audio id="audio2" preload="auto"></audio>
 <div id="toast" class="toast" hidden></div>
 
 <dialog id="settings">
@@ -100,6 +101,14 @@
       <label>음질 단계 <span id="stepsVal"></span>
         <input id="setSteps" type="range" min="4" max="12" step="1">
         <small>5 = 빠름(8보다 약 1.6배 빠름), 8 = 기본. 높을수록 자연스럽지만 오래 걸립니다.</small>
+      </label>
+      <label>문장 사이 쉼
+        <select id="setGap">
+          <option value="short">짧게 (문장 0.1초 · 문단 0.25초)</option>
+          <option value="normal">보통 (문장 0.2초 · 문단 0.4초)</option>
+          <option value="long">길게 (문장 0.3초 · 문단 0.55초)</option>
+        </select>
+        <small>바꾸면 이후 문장부터 새로 만듭니다.</small>
       </label>
       <label>MP3 내보내기 음질
         <select id="setKbps">

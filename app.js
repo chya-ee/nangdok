@@ -10,12 +10,12 @@ const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const parseXml = s => new DOMParser().parseFromString(s, 'application/xml');
 const ENGINE_VER = 'st3-v1';
-export const APP_VERSION = '0.5.5';
+export const APP_VERSION = '0.5.6';
 const VOICE_NAMES = { F1: '여성 1', F2: '여성 2', F3: '여성 3', F4: '여성 4', F5: '여성 5', M1: '남성 1', M2: '남성 2', M3: '남성 3', M4: '남성 4', M5: '남성 5' };
 const RATES = [0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.75, 2.0];
 
 /* ---------- 설정 ---------- */
-const DEFAULTS = { dict: DEFAULT_DICT, engine: 'supertonic', voice: 'F1', steps: 8, kbps: 48, rate: 1.0, noteMode: 'skip', tableMode: 'skip', fontSize: 18, filters: { ...DEFAULT_FILTERS } };
+const DEFAULTS = { gap: 'normal', dict: DEFAULT_DICT, engine: 'supertonic', voice: 'F1', steps: 8, kbps: 48, rate: 1.0, noteMode: 'skip', tableMode: 'skip', fontSize: 18, filters: { ...DEFAULT_FILTERS } };
 let settings = (() => {
   try {
     const s = JSON.parse(localStorage.getItem('nangdok-settings') || '{}');
@@ -330,7 +330,9 @@ function hash(str) {
   h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
 }
-const unitKey = (i, si) => hash([ENGINE_VER, settings.voice, settings.steps, plan[i].type,
+const GAPS = { short: [0.1, 0.25, 0.45], normal: [0.2, 0.4, 0.55], long: [0.3, 0.55, 0.7] };   // 문장 끝 · 문단 끝 · 제목 뒤
+const gapSet = () => GAPS[settings.gap] || GAPS.normal;
+const unitKey = (i, si) => hash([ENGINE_VER, settings.voice, settings.steps, plan[i].type, (settings.gap || 'normal') === 'long' ? '' : 'gap-' + settings.gap,
   si === lastSpeakableSent(i) ? 'end' : '', JSON.stringify(plan[i].sentences[si].runs)].join('|'));
 const lastSpeakableSent = i => { const ss = plan[i].sentences; for (let k = ss.length - 1; k >= 0; k--) if (ss[k].runs.length) return k; return -1; };
 
@@ -365,7 +367,8 @@ function unitAudio(i, si) {
       }
     }
     const endOfBlock = si === lastSpeakableSent(i);
-    silence(plan[i].type === 'h' ? 0.7 : endOfBlock ? 0.55 : 0.3);
+    const [gS, gP, gH] = gapSet();
+    silence(plan[i].type === 'h' ? gH : endOfBlock ? gP : gS);
     const all = new Float32Array(t);
     let o = 0;
     for (const x of pieces) { all.set(x, o); o += x.length; }
@@ -380,9 +383,35 @@ function unitAudio(i, si) {
   return p;
 }
 
-/* ---------- 재생 ---------- */
-const audio = $('#audio');
+/* ---------- 재생 ----------
+   플레이어 두 개를 번갈아 쓴다. 지금 문장을 재생하는 동안 다음 문장을 다른 플레이어에 미리 넣어 두고,
+   문장이 끝나는 순간 바로 이어 재생해 문장 사이 빈틈을 없앤다. */
+const players = [$('#audio'), $('#audio2')];
+let audio = players[0];
 let playing = false, token = 0, url = null;
+let prepared = null;   // { unit:[i,si], el, url, token }
+function dropPrepared() {
+  if (!prepared) return;
+  try { prepared.el.removeAttribute('src'); prepared.el.load(); } catch {}
+  URL.revokeObjectURL(prepared.url);
+  prepared = null;
+}
+// 다음 문장을 쉬고 있는 플레이어에 넣어 둔다
+async function prepareNext(my) {
+  const n = nextUnit(cur.block, cur.sent + 1);
+  if (!n || !useSupertonic()) return;
+  let rec;
+  try { rec = await unitAudio(...n); } catch { return; }
+  if (my !== token || !playing) return;
+  const now = nextUnit(cur.block, cur.sent + 1);
+  if (!now || now[0] !== n[0] || now[1] !== n[1]) return;
+  dropPrepared();
+  const el = players[0] === audio ? players[1] : players[0];
+  const u = URL.createObjectURL(rec.blob);
+  el.src = u; el.preload = 'auto'; el.load();
+  el.playbackRate = settings.rate; el.preservesPitch = true;
+  prepared = { unit: n, el, url: u, token: my };
+}
 
 function nextSpeakable(i, dir = 1) {
   for (let k = i; k >= 0 && k < plan.length; k += dir) if (speakable(k)) return k;
@@ -438,6 +467,7 @@ async function play(fromBlock = cur.block, fromSent = cur.sent) {
   if (my !== token) return;
   setStatus('');
   internalPause = true;
+  dropPrepared();
   if (url) URL.revokeObjectURL(url);
   url = URL.createObjectURL(rec.blob);
   audio.src = url;
@@ -450,37 +480,55 @@ async function play(fromBlock = cur.block, fromSent = cur.sent) {
     return;
   }
   internalPause = false;
+  prepareNext(my);
   // 다음 문장들을 미리 만든다
   (async () => { for (const [k, j] of upcoming(i, si, 30)) { if (my !== token) break; await unitAudio(k, j).catch(() => {}); } })();
 }
 let warnedDevice = false, engineRetried = false;
 
-audio.addEventListener('ended', () => {
+const onActive = (type, fn) => players.forEach(el => el.addEventListener(type, e => { if (e.target === audio) fn(e); }));
+onActive('ended', () => {
   if (!playing || audio.src.startsWith('data:')) return;
-  if (timerDue(nextUnit(cur.block, cur.sent + 1))) return;
+  const n = nextUnit(cur.block, cur.sent + 1);
+  if (timerDue(n)) return;
+  // 미리 넣어 둔 다음 문장이 있으면 바로 이어 재생(기다림 없음)
+  if (n && prepared && prepared.token === token && prepared.unit[0] === n[0] && prepared.unit[1] === n[1]) {
+    const p = prepared; prepared = null;
+    const old = url;
+    audio = p.el; url = p.url;
+    audio.playbackRate = settings.rate;
+    internalPause = true;
+    audio.play().then(() => { internalPause = false; }).catch(() => { internalPause = false; play(n[0], n[1]); });
+    if (old) setTimeout(() => URL.revokeObjectURL(old), 3000);
+    cur = { block: n[0], sent: n[1] };
+    highlight(n[0], n[1]); savePos();
+    prepareNext(token);
+    return;
+  }
   play(cur.block, cur.sent + 1);
 });
-audio.addEventListener('playing', () => { if (!audio.src.startsWith('data:')) setStatus(''); });
+onActive('playing', () => { if (!audio.src.startsWith('data:')) setStatus(''); });
 // 전화·다른 앱 소리 등으로 시스템이 멈춘 경우: 재생 상태를 맞추고 알림
 let internalPause = false, retried = false;
-audio.addEventListener('pause', () => {
+onActive('pause', () => {
   if (internalPause || !playing || audio.ended || !audio.paused || audio.src.startsWith('data:')) return;
   playing = false; token++;
   renderPlayBtn(); savePos();
   setStatus('일시정지됨 — 다른 소리나 전화 때문에 멈췄습니다');
 });
-audio.addEventListener('error', () => {
+onActive('error', () => {
   if (!playing || retried || audio.src.startsWith('data:')) return;
   retried = true;
   setTimeout(() => { retried = false; }, 5000);
   play(cur.block, cur.sent);
 });
-audio.addEventListener('waiting', () => { if (!audio.src.startsWith('data:')) setStatus('불러오는 중…'); });
+onActive('waiting', () => { if (!audio.src.startsWith('data:')) setStatus('불러오는 중…'); });
 
 function pause() {
   playing = false; token++;
   internalPause = true;
-  audio.pause();
+  players.forEach(el => el.pause());
+  dropPrepared();
   internalPause = false;
   if ('speechSynthesis' in window) speechSynthesis.cancel();
   renderPlayBtn(); savePos();
@@ -517,9 +565,13 @@ function unlockAudio() {
   if (playing) return;
   try {
     internalPause = true;
-    audio.src = SILENT;
-    const p = audio.play();
-    if (p) p.then(() => { audio.pause(); internalPause = false; }).catch(() => { internalPause = false; });
+    let left = players.length;
+    for (const el of players) {
+      el.src = SILENT;
+      const p = el.play();
+      const done = () => { if (--left === 0) internalPause = false; };
+      if (p) p.then(() => { el.pause(); done(); }).catch(done); else done();
+    }
   } catch { internalPause = false; }
 }
 function updateBuffer() {
@@ -714,6 +766,7 @@ function openSettings() {
   $('#setSteps').value = settings.steps; $('#stepsVal').textContent = settings.steps;
   $('#setNote').value = settings.noteMode;
   $('#setKbps').value = String(settings.kbps);
+  $('#setGap').value = settings.gap || 'normal';
   $('#setGpu').value = settings.gpu || 'auto';
   $('#setTable').value = settings.tableMode;
   for (const k of Object.keys(DEFAULT_FILTERS)) { const c = $('#f_' + k); if (c) c.checked = !!f[k]; }
@@ -728,6 +781,7 @@ function readSettings() {
   if (+$('#setSteps').value !== settings.steps) { settings.steps = +$('#setSteps').value; settings.stepsUser = true; }
   settings.noteMode = $('#setNote').value;
   settings.kbps = +$('#setKbps').value;
+  settings.gap = $('#setGap').value;
   const gpu = $('#setGpu').value;
   if (gpu !== (settings.gpu || 'auto')) { settings.gpu = gpu; resetModelEngine(); }
   settings.tableMode = $('#setTable').value;
@@ -1227,7 +1281,7 @@ function wire() {
   $('#rateBtn').onclick = () => {
     const k = RATES.indexOf(settings.rate);
     settings.rate = RATES[(k + 1) % RATES.length];
-    audio.playbackRate = settings.rate;
+    players.forEach(el => { el.playbackRate = settings.rate; });
     renderRate(); saveSettings();
     if (playing && !useSupertonic()) play(cur.block, cur.sent);
   };
