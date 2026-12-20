@@ -113,3 +113,9 @@ body.orig-open .player { display: none; }
 .sent.marked.now { background: color-mix(in srgb, var(--mark) 75%, transparent); box-shadow: 0 0 0 2px var(--accent); }
 
 .status.buf { min-height: 0; font-size: 11px; }
+
+.job-bar { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(118px + var(--safe-b)); z-index: 7; width: min(560px, 94vw);
+  background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; display: flex; align-items: center; gap: 10px;
+  box-shadow: 0 6px 20px #0002; font-size: 13px; line-height: 1.4; }
+.job-bar #jobText { flex: 1; }
+.job-bar #jobBtns { display: flex; gap: 6px; flex-shrink: 0; }

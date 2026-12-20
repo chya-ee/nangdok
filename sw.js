@@ -1,5 +1,5 @@
 // 오프라인용 서비스 워커: 앱 파일과 CDN 라이브러리를 보관
-const VERSION = '0.3.0';
+const VERSION = '0.3.1';
 const SHELL = 'nangdok-shell-' + VERSION;
 const LIB = 'nangdok-lib-v1';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'parsers.js', 'textproc.js', 'engine.js', 'store.js',

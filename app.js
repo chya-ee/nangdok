@@ -9,7 +9,7 @@ const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const parseXml = s => new DOMParser().parseFromString(s, 'application/xml');
 const ENGINE_VER = 'st3-v1';
-export const APP_VERSION = '0.3.0';
+export const APP_VERSION = '0.3.1';
 const VOICE_NAMES = { F1: '여성 1', F2: '여성 2', F3: '여성 3', F4: '여성 4', F5: '여성 5', M1: '남성 1', M2: '남성 2', M3: '남성 3', M4: '남성 4', M5: '남성 5' };
 const RATES = [0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.75, 2.0];
 
@@ -542,24 +542,70 @@ function jump(dir) {
 }
 
 /* ---------- 전체 미리 만들기 ---------- */
-let prebuilding = false;
-async function prebuildAll() {
-  if (!useSupertonic()) { toast('먼저 설정에서 음성 모델을 받아 주세요.'); return; }
-  if (prebuilding) { prebuilding = false; return; }
-  prebuilding = true;
-  $('#prebuildBtn').textContent = '미리 만들기 멈춤';
+// 긴 작업(전체 미리 만들기, MP3 내보내기): 화면 꺼짐 방지, 남은 시간 표시, 멈춰도 이어서
+let job = null;   // { kind, stop }
+let wakeLock = null;
+async function keepAwake(on) {
+  try {
+    if (on && 'wakeLock' in navigator && !wakeLock) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    } else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch {}
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && job) keepAwake(true); });
+
+function showJob(text, buttons = []) {
+  const bar = $('#jobBar');
+  bar.hidden = !text;
+  $('#jobText').textContent = text || '';
+  const box = $('#jobBtns'); box.innerHTML = '';
+  for (const [label, fn, cls] of buttons) {
+    const b = document.createElement('button'); b.className = cls || 'ghost small'; b.textContent = label; b.onclick = fn; box.appendChild(b);
+  }
+  $('#prebuildState').textContent = text || $('#prebuildState').textContent;
+}
+const fmtLeft = sec => sec < 60 ? '1분 이내' : sec < 3600 ? `약 ${Math.round(sec / 60)}분` : `약 ${Math.floor(sec / 3600)}시간 ${Math.round((sec % 3600) / 60)}분`;
+
+// 문서의 모든 문장 음성을 만든다. 이미 만든 문장은 건너뛴다.
+async function runAll(kind) {
+  if (!useSupertonic()) { toast('먼저 설정에서 음성 모델을 받아 주세요.'); return null; }
+  if (job) { job.stop = true; return null; }
+  const myDoc = doc;
+  job = { kind, stop: false };
+  keepAwake(true);
+  $('#settings').open && $('#settings').close();
+  const label = kind === 'mp3' ? 'MP3 만드는 중' : '음성 미리 만드는 중';
   const units = [];
   for (let u = nextUnit(0, 0); u; u = nextUnit(u[0], u[1] + 1)) units.push(u);
-  let done = 0;
-  for (const [i, si] of units) {
-    if (!prebuilding || !doc) break;
-    try { await unitAudio(i, si); } catch (e) { toast('생성 실패: ' + e.message); break; }
-    done++;
-    $('#prebuildState').textContent = `음성 미리 만들기 ${done}/${units.length} 문장`;
+  const todo = units.filter(u => !isCached(...u)).length;
+  let made = 0, madeTime = 0, ok = true;
+  const recs = [];
+  for (let k = 0; k < units.length; k++) {
+    if (job.stop || doc !== myDoc) { ok = false; break; }
+    const fresh = !isCached(...units[k]);
+    const t0 = performance.now();
+    try { recs.push(await unitAudio(...units[k])); }
+    catch (e) { toast('생성 실패: ' + e.message, 5000); ok = false; break; }
+    if (fresh) { made++; madeTime += performance.now() - t0; }
+    if (k % 3 === 0 || k === units.length - 1) {
+      const left = made ? (madeTime / made) * (todo - made) / 1000 : null;
+      showJob(`${label} ${k + 1}/${units.length} 문장` + (left != null && todo > made ? ` · 남은 시간 ${fmtLeft(left)}` : '') + ' · 화면을 켜 두세요',
+        [['멈춤', () => { if (job) job.stop = true; }]]);
+    }
   }
-  if (done === units.length) $('#prebuildState').textContent = '이 문서의 음성을 모두 만들었습니다. 오프라인에서도 들을 수 있습니다.';
-  prebuilding = false;
-  $('#prebuildBtn').textContent = '전체 음성 미리 만들기';
+  keepAwake(false);
+  job = null;
+  if (!ok) {
+    showJob(`멈췄습니다. 만든 문장은 저장되어 있어 다시 누르면 이어서 만듭니다.`, [['닫기', () => showJob('')]]);
+    return null;
+  }
+  return recs;
+}
+
+async function prebuildAll() {
+  const recs = await runAll('prebuild');
+  if (recs) showJob('이 문서의 음성을 모두 만들었습니다. 다른 앱을 쓰거나 오프라인에서도 끝까지 들을 수 있습니다.', [['닫기', () => showJob('')]]);
 }
 
 /* ---------- 상태 표시 ---------- */
@@ -812,12 +858,15 @@ function toMarkdown() {
 }
 async function saveFile(blob, name) {
   const file = new File([blob], name, { type: blob.type });
-  if (navigator.canShare && navigator.canShare({ files: [file] }) && /iPhone|iPad|Android/i.test(navigator.userAgent)) {
-    try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  const mobile = /iPhone|iPad|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.userAgent));
+  if (mobile && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name }); return; }
+    catch (e) { if (e.name === 'AbortError') return; }
   }
   const u = URL.createObjectURL(blob);
   const a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(u), 10000);
+  if (mobile) setTimeout(() => window.open(u, '_blank'), 300);   // 다운로드가 막히면 새 창에서 열어 공유 버튼으로 저장
+  setTimeout(() => URL.revokeObjectURL(u), 120000);
 }
 const safeName = t => t.replace(/[\\/:*?"<>|#&']/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || '낭독';
 
@@ -897,27 +946,14 @@ async function renderOrigPage() {
 }
 
 /* ---------- MP3 내보내기 ---------- */
-let exporting = false;
 async function exportMp3() {
-  if (!useSupertonic()) { toast('먼저 설정에서 음성 모델을 받아 주세요.'); return; }
-  if (exporting) { exporting = false; return; }
-  exporting = true;
-  const btn = $('#mp3Btn'), state = $('#prebuildState');
-  btn.textContent = 'MP3 만들기 멈춤';
-  try {
-    const units = [];
-    for (let u = nextUnit(0, 0); u; u = nextUnit(u[0], u[1] + 1)) units.push(u);
-    const parts = [];
-    for (let k = 0; k < units.length; k++) {
-      if (!exporting) throw new Error('멈췄습니다');
-      parts.push((await unitAudio(...units[k])).blob);   // 문장 MP3를 그대로 이어 붙인다
-      state.textContent = `MP3 만드는 중 ${k + 1}/${units.length} 문장`;
-    }
-    await saveFile(new Blob(parts, { type: 'audio/mpeg' }), safeName(doc.title) + '.mp3');
-    state.textContent = 'MP3를 만들었습니다.';
-  } catch (e) { state.textContent = 'MP3 만들기: ' + e.message; }
-  exporting = false;
-  btn.textContent = 'MP3로 내보내기';
+  const recs = await runAll('mp3');
+  if (!recs) return;
+  const name = safeName(doc.title) + '.mp3';
+  const blob = new Blob(recs.map(r => r.blob), { type: 'audio/mpeg' });   // 문장 MP3를 그대로 이어 붙인다
+  const mb = (blob.size / 1048576).toFixed(1);
+  // 아이폰은 버튼을 누른 직후에만 저장(공유) 창을 열 수 있으므로, 완성되면 저장 버튼을 따로 누르게 한다
+  showJob(`MP3 준비 완료 (${mb}MB)`, [['저장하기', () => saveFile(blob, name), 'primary small'], ['닫기', () => showJob('')]]);
 }
 
 /* ---------- 앱 업데이트 ---------- */
