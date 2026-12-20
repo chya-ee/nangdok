@@ -85,19 +85,14 @@ export class Supertonic {
   // 잡음 제거 반복 + 보코더. 중간 결과는 텐서 그대로 넘겨서(WebGPU면 그래픽 메모리에 둔 채) 복사를 줄인다.
   async denoise(xt, dims, textEmb, ttl, lmaskT, maskT, totT, totalStep, B) {
     const T = this.ort.Tensor;
-    let xtT = new T('float32', xt, dims);
     for (let step = 0; step < totalStep; step++) {
       const out = await this.s.est.run({
-        noisy_latent: xtT, text_emb: textEmb, style_ttl: ttl, latent_mask: lmaskT, text_mask: maskT,
+        noisy_latent: new T('float32', xt, dims), text_emb: textEmb, style_ttl: ttl, latent_mask: lmaskT, text_mask: maskT,
         current_step: new T('float32', new Float32Array(B).fill(step), [B]), total_step: totT,
       });
-      if (xtT.location === 'gpu-buffer') xtT.dispose();
-      xtT = out.denoised_latent;
+      xt = Float32Array.from(out.denoised_latent.data);
     }
-    const vo = await this.s.voc.run({ latent: xtT });
-    if (xtT.location === 'gpu-buffer') xtT.dispose();
-    const w = vo.wav_tts;
-    return w.location === 'gpu-buffer' ? await w.getData(true) : w.data;
+    return (await this.s.voc.run({ latent: new T('float32', xt, dims) })).wav_tts.data;
   }
 
   // 여러 덩어리를 한 번에 합성(배치). 그래픽 칩을 더 꽉 채워 쓰므로 하나씩보다 빠르다.

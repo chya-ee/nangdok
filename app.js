@@ -4,12 +4,13 @@ import { prepareBlock, chunkForSynth, DEFAULT_FILTERS, matterSkips, noteRefs, no
 import { encodeWav } from './engine.js';
 import { ensureLame, encodeMp3, mp3Duration } from './mp3.js';
 import * as store from './store.js';
+import { CHANGELOG } from './changelog.js';
 
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const parseXml = s => new DOMParser().parseFromString(s, 'application/xml');
 const ENGINE_VER = 'st3-v1';
-export const APP_VERSION = '0.4.0';
+export const APP_VERSION = '0.4.1';
 const VOICE_NAMES = { F1: '여성 1', F2: '여성 2', F3: '여성 3', F4: '여성 4', F5: '여성 5', M1: '남성 1', M2: '남성 2', M3: '남성 3', M4: '남성 4', M5: '남성 5' };
 const RATES = [0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.75, 2.0];
 
@@ -27,8 +28,11 @@ const saveSettings = () => { try { localStorage.setItem('nangdok-settings', JSON
 let worker = null, model = { state: 'none', backend: null, p: 0 };
 const pending = new Map();
 let reqId = 0;
-function startWorker() {
+// 모델을 불러오다 앱이 종료되면 다음 실행 때 자동으로 다시 불러오지 않는다(반복 종료 방지)
+const LOAD_FLAG = 'nangdok-model-loading';
+function startWorker(force = false, download = false) {
   if (worker) return;
+  if (!force && localStorage.getItem(LOAD_FLAG)) { setModel('crashed'); return; }
   worker = new Worker('./tts-worker.js', { type: 'module' });
   worker.onmessage = e => {
     const m = e.data;
@@ -36,20 +40,21 @@ function startWorker() {
     else if (m.type === 'audioBatch') { pending.get(m.id)?.ok({ wavs: m.wavs, sr: m.sr }); pending.delete(m.id); }
     else if (m.type === 'synth-error') { pending.get(m.id)?.fail(new Error(m.msg)); pending.delete(m.id); }
     else if (m.type === 'progress') setModel('downloading', { p: m.p });
-    else if (m.type === 'loading') setModel('loading');
-    else if (m.type === 'ready') setModel('ready', { backend: m.backend, batch: +(localStorage.getItem('nangdok-batch') || 0) || m.batch || 1 });
+    else if (m.type === 'loading') { try { localStorage.setItem(LOAD_FLAG, String(Date.now())); } catch {} setModel('loading'); }
+    else if (m.type === 'ready') { try { localStorage.removeItem(LOAD_FLAG); } catch {} setModel('ready', { backend: m.backend, batch: 1 }); }
     else if (m.type === 'need-download') setModel('need');
-    else if (m.type === 'error') { setModel('error', { err: m.msg }); toast('음성 모델 오류: ' + m.msg); }
+    else if (m.type === 'error') { try { localStorage.removeItem(LOAD_FLAG); } catch {} setModel('error', { err: m.msg }); toast('음성 모델 오류: ' + m.msg); }
     else if (m.type === 'log') console.log('[tts]', m.msg);
   };
   worker.onerror = e => { setModel('error', { err: e.message }); };
-  worker.postMessage({ type: 'init', download: false });
+  worker.postMessage({ type: 'init', download });
 }
 function downloadModel() {
-  startWorker();
+  try { localStorage.removeItem(LOAD_FLAG); } catch {}
   if (navigator.storage?.persist) navigator.storage.persist();
   setModel('downloading', { p: 0 });
-  worker.postMessage({ type: 'init', download: true });
+  if (!worker) startWorker(true, true);
+  else worker.postMessage({ type: 'init', download: true });
 }
 function synth(text, lang) {
   return new Promise((ok, fail) => {
@@ -360,7 +365,7 @@ const unitAudio = async (i, si) => (await makeUnits([[i, si]]))[0];
 const audio = $('#audio');
 let playing = false, token = 0, url = null;
 let seg = null;               // { marks:[{i,si,t0,t1}], end:[i,si] 마지막 문장, dur }
-const SEG_MAX_SEC = 60 * 60;  // 한 파일 최대 1시간
+const SEG_MAX_SEC = 30 * 60;  // 한 파일 최대 30분(메모리 절약)
 
 function nextSpeakable(i, dir = 1) {
   for (let k = i; k >= 0 && k < plan.length; k += dir) if (speakable(k)) return k;
@@ -699,9 +704,11 @@ function renderModelStatus() {
     none: '확인 중…', need: '받지 않음 (지금은 기기 음성으로 읽습니다)',
     downloading: `받는 중 ${Math.round((model.p || 0) * 100)}%`, loading: '불러오는 중…',
     ready: `준비됨 (${model.backend === 'webgpu' ? 'WebGPU 가속' : 'CPU'})`, error: '오류: ' + (model.err || ''),
+    crashed: '지난번 불러오다 앱이 멈췄습니다. 지금은 기기 음성으로 읽습니다.',
   };
   el.textContent = map[model.state] || '';
-  btn.hidden = !(model.state === 'need' || model.state === 'error');
+  btn.hidden = !(model.state === 'need' || model.state === 'error' || model.state === 'crashed');
+  btn.textContent = model.state === 'crashed' ? '음성 모델 다시 불러오기' : '음성 모델 받기 (약 190MB, Wi‑Fi 권장)';
   bar.hidden = model.state !== 'downloading';
   bar.value = model.p || 0;
   $('#modelClear').hidden = model.state !== 'ready';
@@ -1028,6 +1035,37 @@ async function exportMp3() {
   showJob(`MP3 준비 완료 (${mb}MB)`, [['저장하기', () => saveFile(blob, name), 'primary small'], ['닫기', () => showJob('')]]);
 }
 
+/* ---------- 업데이트 기록 ---------- */
+function openChangelog() {
+  const box = $('#logList');
+  box.innerHTML = '';
+  for (const v of CHANGELOG) {
+    const sec = document.createElement('section');
+    sec.className = 'log-item';
+    const h = document.createElement('h3'); h.textContent = `v${v.version}`;
+    const d = document.createElement('span'); d.className = 'hint'; d.textContent = ' ' + v.date; h.appendChild(d);
+    sec.appendChild(h);
+    const ul = document.createElement('ul');
+    for (const it of v.items) { const li = document.createElement('li'); li.textContent = it; ul.appendChild(li); }
+    sec.appendChild(ul);
+    box.appendChild(sec);
+  }
+  $('#logDlg').showModal();
+}
+function announceUpdate() {
+  let seen = null;
+  try { seen = localStorage.getItem('nangdok-seen-version'); localStorage.setItem('nangdok-seen-version', APP_VERSION); } catch {}
+  if (seen && seen !== APP_VERSION) {
+    const t = $('#toast');
+    t.innerHTML = '';
+    t.append(`v${APP_VERSION}로 업데이트되었습니다. `);
+    const b = document.createElement('button'); b.className = 'linkish'; b.textContent = '바뀐 점 보기';
+    b.onclick = () => { t.hidden = true; openChangelog(); };
+    t.appendChild(b); t.hidden = false;
+    setTimeout(() => { t.hidden = true; }, 8000);
+  }
+}
+
 /* ---------- 앱 업데이트 ---------- */
 function setupUpdates() {
   if (!('serviceWorker' in navigator)) return;
@@ -1108,6 +1146,8 @@ function wire() {
   $('#noteRead').onclick = e => { e.preventDefault(); $('#noteDlg').close(); if (noteShown != null) speakAside(`각주 ${noteShown}. ` + (noteMap.get(noteShown) || '')); };
   $('#noteClose').onclick = e => { e.preventDefault(); $('#noteDlg').close(); };
   $('#mp3Btn').onclick = e => { e.preventDefault(); exportMp3(); };
+  $('#logBtn').onclick = e => { e.preventDefault(); openChangelog(); };
+  $('#logClose').onclick = e => { e.preventDefault(); $('#logDlg').close(); };
   // 길게 누르거나 두 번 누르면 형광펜
   let pressTimer = null, pressed = false;
   $('#content').addEventListener('pointerdown', e => {
@@ -1150,4 +1190,5 @@ renderPlayBtn();
 startWorker();
 show('home');
 setupUpdates();
+announceUpdate();
 store.dropLegacyAudio().catch(() => {});

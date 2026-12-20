@@ -120,7 +120,7 @@ function parseVoices(bytes) {
   return styles;
 }
 
-async function build(ep, gpuKeep = true) {
+async function build(ep, gpuKeep = false) {
   if (!buffers) buffers = await loadBuffers();
   const opt = { executionProviders: [ep], graphOptimizationLevel: 'all' };
   const mk = (f, extra = {}) => ort.InferenceSession.create(buffers[f], { ...opt, ...extra });
@@ -152,15 +152,10 @@ async function init(download) {
   post({ type: 'loading' });
   if (self.navigator.gpu) {
     try { await build('webgpu'); await tts.synth('준비.', 'ko', 'F1', 2, 1); }
-    catch (e) {
-      post({ type: 'log', msg: 'GPU 버퍼 유지 실패, 일반 WebGPU로: ' + e.message });
-      try { await build('webgpu', false); await tts.synth('준비.', 'ko', 'F1', 2, 1); }
-      catch (e2) { tts = null; post({ type: 'log', msg: 'WebGPU 사용 불가, WASM으로 전환: ' + e2.message }); }
-    }
+    catch (e) { tts = null; post({ type: 'log', msg: 'WebGPU 사용 불가, WASM으로 전환: ' + e.message }); }
   }
   if (!tts) await build('wasm');
-  if (backend === 'webgpu') await benchmark();
-  post({ type: 'ready', backend, batch: batchSize, speed: benchSpeed });
+  post({ type: 'ready', backend, batch: 1 });
 }
 
 // 한 번에 몇 덩어리씩 합성하는 편이 빠른지 기기에서 직접 재 본다
@@ -182,10 +177,13 @@ async function benchmark() {
   } catch (e) { batchSize = 1; post({ type: 'log', msg: '배치 합성 불가: ' + e.message }); }
 }
 
-let queue = Promise.resolve();
+let queue = Promise.resolve(), initQ = Promise.resolve();
 self.onmessage = e => {
   const m = e.data;
-  if (m.type === 'init') init(m.download).catch(err => post({ type: 'error', msg: String(err.message || err) }));
+  if (m.type === 'init') {
+    // 불러오기가 겹치지 않게 한 번에 하나만
+    initQ = initQ.then(() => init(m.download)).catch(err => post({ type: 'error', msg: String(err.message || err) }));
+  }
   else if (m.type === 'synth') {
     queue = queue.then(async () => {
       try {

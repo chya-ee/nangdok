@@ -158,10 +158,19 @@
       <legend>앱 정보</legend>
       <p id="appVersion" class="hint"></p>
       <button id="checkUpdate" class="ghost">업데이트 확인</button>
+      <button id="logBtn" class="ghost">업데이트 기록</button>
       <p class="hint">아이디어 출처: naisdw 님의 <a href="https://daewonnoh.github.io/geulsum/" target="_blank" rel="noopener">「글숨(Geulsum)」</a> · 음성 모델: Supertonic 3 (Supertone, OpenRAIL-M)</p>
     </fieldset>
 
     <div class="sheet-foot"><button id="setClose" class="primary">닫기</button></div>
+  </form>
+</dialog>
+
+<dialog id="logDlg">
+  <form method="dialog" class="sheet">
+    <h2>업데이트 기록</h2>
+    <div id="logList" class="log-list"></div>
+    <div class="sheet-foot"><button id="logClose" class="primary">닫기</button></div>
   </form>
 </dialog>
 
