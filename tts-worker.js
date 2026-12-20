@@ -24,7 +24,7 @@ const SOURCE_A = {
 // 출처 B: Hugging Face 보관본(원본 형식)
 const HF = 'https://huggingface.co/supertone-oss-archive/supertonic-3/resolve/aafc6e32416a594460b32413efc49d7fe4ce6d46/';
 
-let tts = null, backend = null, buffers = null;
+let tts = null, backend = null;
 const post = (m, t) => self.postMessage(m, t || []);
 
 async function cached() {
@@ -120,22 +120,29 @@ function parseVoices(bytes) {
   return styles;
 }
 
+// 모델 파일을 하나씩 꺼내 엔진에 넘기고 바로 버린다 → 올릴 때 순간 메모리를 줄인다
+async function readModel(f) {
+  const c = await caches.open(CACHE);
+  return new Uint8Array(await (await c.match('model/' + f)).arrayBuffer());
+}
+const stage = s => post({ type: 'stage', s });
 async function build(ep) {
-  if (!buffers) buffers = await loadBuffers();
   const opt = { executionProviders: [ep], graphOptimizationLevel: 'all' };
-  const mk = f => ort.InferenceSession.create(buffers[f], opt);
-  const sessions = {
-    dp: await mk('duration_predictor.onnx'), enc: await mk('text_encoder.onnx'),
-    est: await mk('vector_estimator.onnx'), voc: await mk('vocoder.onnx'),
-  };
-  const cfg = JSON.parse(new TextDecoder().decode(buffers['tts.json']));
-  const ib = buffers['indexer.bin'];
+  const sessions = {};
+  for (const [k, f] of [['dp', 'duration_predictor.onnx'], ['enc', 'text_encoder.onnx'], ['est', 'vector_estimator.onnx'], ['voc', 'vocoder.onnx']]) {
+    stage(`${ep}: ${f} 올리는 중`);
+    let bytes = await readModel(f);
+    sessions[k] = await ort.InferenceSession.create(bytes, opt);
+    bytes = null;
+  }
+  const cfg = JSON.parse(new TextDecoder().decode(await readModel('tts.json')));
+  const ib = await readModel('indexer.bin');
   const indexer = new Int32Array(ib.buffer.slice(ib.byteOffset, ib.byteOffset + ib.byteLength));
-  tts = new Supertonic(ort, sessions, cfg, indexer, parseVoices(buffers['voices.bin']));
+  tts = new Supertonic(ort, sessions, cfg, indexer, parseVoices(await readModel('voices.bin')));
   backend = ep;
-  buffers = null; // 메모리 절약: 필요하면 보관소에서 다시 읽음
 }
 
+let useCpu = false;
 async function init(download) {
   if (tts) return post({ type: 'ready', backend });
   if (!(await cached())) {
@@ -148,18 +155,21 @@ async function init(download) {
     }
   }
   post({ type: 'loading' });
-  if (self.navigator.gpu) {
-    try { await build('webgpu'); await tts.synth('준비.', 'ko', 'F1', 2, 1); }
-    catch (e) { tts = null; post({ type: 'log', msg: 'WebGPU 사용 불가, WASM으로 전환: ' + e.message }); }
+  if (self.navigator.gpu && !useCpu) {
+    try { await build('webgpu'); stage('webgpu: 시험 합성'); await tts.synth('준비.', 'ko', 'F1', 2, 1); }
+    catch (e) { tts = null; post({ type: 'log', msg: 'WebGPU 사용 불가, CPU로 전환: ' + e.message }); }
   }
-  if (!tts) await build('wasm');
+  if (!tts) { await build('wasm'); stage('wasm: 시험 합성'); await tts.synth('준비.', 'ko', 'F1', 2, 1); }
   post({ type: 'ready', backend });
 }
 
-let queue = Promise.resolve();
+let queue = Promise.resolve(), initQ = Promise.resolve();
 self.onmessage = e => {
   const m = e.data;
-  if (m.type === 'init') init(m.download).catch(err => post({ type: 'error', msg: String(err.message || err) }));
+  if (m.type === 'init') {
+    if (m.cpu !== undefined) useCpu = !!m.cpu;
+    initQ = initQ.then(() => init(m.download)).catch(err => post({ type: 'error', msg: String(err.message || err) }));
+  }
   else if (m.type === 'synth') {
     queue = queue.then(async () => {
       try {
@@ -176,6 +186,6 @@ self.onmessage = e => {
       }
     });
   } else if (m.type === 'clear') {
-    caches.delete(CACHE).then(() => { tts = null; buffers = null; post({ type: 'need-download' }); });
+    caches.delete(CACHE).then(() => { tts = null; post({ type: 'need-download' }); });
   }
 };

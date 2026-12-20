@@ -10,7 +10,7 @@ const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const parseXml = s => new DOMParser().parseFromString(s, 'application/xml');
 const ENGINE_VER = 'st3-v1';
-export const APP_VERSION = '0.5.3';
+export const APP_VERSION = '0.5.4';
 const VOICE_NAMES = { F1: '여성 1', F2: '여성 2', F3: '여성 3', F4: '여성 4', F5: '여성 5', M1: '남성 1', M2: '남성 2', M3: '남성 3', M4: '남성 4', M5: '남성 5' };
 const RATES = [0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.75, 2.0];
 
@@ -28,40 +28,100 @@ const saveSettings = () => { try { localStorage.setItem('nangdok-settings', JSON
 let worker = null, model = { state: 'none', backend: null, p: 0 };
 const pending = new Map();
 let reqId = 0;
-// [v0.2.0 방식] 앱을 켜면 받아 둔 음성 모델을 바로 불러온다
+// 음성 모델은 ▶를 누를 때 불러온다. 아이폰·아이패드는 그래픽 칩 대신 CPU로 돌린다.
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const SAFE = new URLSearchParams(location.search).has('safe');
+const MODEL_FILES = ['duration_predictor.onnx', 'text_encoder.onnx', 'vector_estimator.onnx', 'vocoder.onnx', 'tts.json', 'indexer.bin', 'voices.bin'];
+const useCpu = () => settings.gpu === 'cpu' || (settings.gpu !== 'gpu' && IOS);
+let loadPromise = null, loadResolve = null, cachedCheck = null;
+
+/* 진단 기록: 엔진이 어느 단계에서 멈췄는지 남긴다(최근 60줄) */
+const DIAG = 'nangdok-diag';
+function diag(msg) {
+  try {
+    const list = JSON.parse(localStorage.getItem(DIAG) || '[]');
+    const t = new Date();
+    list.push(`${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')} ${t.toTimeString().slice(0, 8)} ${msg}`);
+    localStorage.setItem(DIAG, JSON.stringify(list.slice(-60)));
+  } catch {}
+}
+const diagList = () => { try { return JSON.parse(localStorage.getItem(DIAG) || '[]'); } catch { return []; } };
+function lastStop() {   // 지난번 기록이 '준비됨'이나 '정상 종료' 없이 끝났으면 그 단계를 알려 준다
+  const l = diagList(); if (!l.length) return null;
+  const last = l[l.length - 1];
+  return /준비됨|앱 열림|앱 닫힘|일시정지|오류/.test(last) ? null : last.slice(15);
+}
+
+async function modelCached() {
+  try { const c = await caches.open('nangdok-model-v1'); for (const f of MODEL_FILES) if (!(await c.match('model/' + f))) return false; return true; }
+  catch { return false; }
+}
+function initModelState() {
+  const stopped = lastStop();
+  diag('앱 열림' + (IOS ? ' (아이폰·아이패드)' : ''));
+  if (stopped) setTimeout(() => toast(`지난번 "${stopped}" 단계에서 앱이 멈췄습니다. 설정 → 앱 정보 → 진단 기록에서 볼 수 있습니다.`, 8000), 1200);
+  if (SAFE) { setModel('safe'); toast('안전 모드: 음성 모델을 불러오지 않습니다.', 4000); return; }
+  cachedCheck = modelCached().then(ok => setModel(ok ? 'idle' : 'need'));
+}
+window.addEventListener('pagehide', () => diag('앱 닫힘'));
+
 function startWorker() {
   if (worker) return;
   worker = new Worker('./tts-worker.js', { type: 'module' });
   worker.onmessage = e => {
     const m = e.data;
     if (m.type === 'audio') { pending.get(m.id)?.ok({ wav: m.wav, sr: m.sr }); pending.delete(m.id); }
-    else if (m.type === 'synth-error') { pending.get(m.id)?.fail(new Error(m.msg)); pending.delete(m.id); }
+    else if (m.type === 'synth-error') { diag('합성 오류: ' + m.msg); pending.get(m.id)?.fail(new Error(m.msg)); pending.delete(m.id); }
     else if (m.type === 'progress') setModel('downloading', { p: m.p });
-    else if (m.type === 'loading') setModel('loading');
-    else if (m.type === 'ready') setModel('ready', { backend: m.backend });
-    else if (m.type === 'need-download') setModel('need');
-    else if (m.type === 'error') { setModel('error', { err: m.msg }); toast('음성 모델 오류: ' + m.msg); }
-    else if (m.type === 'log') console.log('[tts]', m.msg);
+    else if (m.type === 'loading') { diag('모델 불러오기 시작 (' + (useCpu() ? 'CPU' : '그래픽 칩') + ')'); setModel('loading'); }
+    else if (m.type === 'stage') { diag(m.s); setModel('loading', { stage: m.s }); }
+    else if (m.type === 'ready') { diag('준비됨: ' + m.backend); setModel('ready', { backend: m.backend }); finishLoad(true); }
+    else if (m.type === 'need-download') { setModel('need'); finishLoad(false); }
+    else if (m.type === 'error') { diag('오류: ' + m.msg); setModel('error', { err: m.msg }); toast('음성 모델 오류: ' + m.msg); finishLoad(false); }
+    else if (m.type === 'log') { diag(m.msg); console.log('[tts]', m.msg); }
   };
-  worker.onerror = e => { setModel('error', { err: e.message }); };
-  worker.postMessage({ type: 'init', download: false });
+  worker.onerror = e => { diag('엔진 오류: ' + (e.message || '알 수 없음')); engineDied(); };
+}
+function finishLoad(ok) { if (loadResolve) { loadResolve(ok); loadResolve = null; loadPromise = null; } }
+// 엔진(워커)이 죽으면 기다리던 요청을 모두 실패로 돌리고, 다음에 CPU로 다시 띄운다
+function engineDied() {
+  if (worker) { try { worker.terminate(); } catch {} worker = null; }
+  for (const [, p] of pending) p.fail(new Error('음성 엔진이 멈췄습니다'));
+  pending.clear();
+  if (!IOS || settings.gpu !== 'cpu') { settings.gpu = 'cpu'; saveSettings(); }
+  setModel('idle'); finishLoad(false);
+}
+async function ensureModel() {
+  if (settings.engine !== 'supertonic' || SAFE) return false;
+  if (model.state === 'none') await (cachedCheck || Promise.resolve());
+  if (model.state === 'ready') return true;
+  if (loadPromise) return loadPromise;
+  if (model.state !== 'idle' && model.state !== 'loading') return false;
+  loadPromise = new Promise(ok => { loadResolve = ok; });
+  startWorker();
+  setModel('loading');
+  worker.postMessage({ type: 'init', download: false, cpu: useCpu() });
+  return loadPromise;
 }
 function downloadModel() {
-  startWorker();
   if (navigator.storage?.persist) navigator.storage.persist();
   setModel('downloading', { p: 0 });
-  worker.postMessage({ type: 'init', download: true });
+  loadPromise = loadPromise || new Promise(ok => { loadResolve = ok; });
+  startWorker();
+  worker.postMessage({ type: 'init', download: true, cpu: useCpu() });
 }
-// 다른 기능과의 연결용(동작은 v0.2.0과 같음)
-const SAFE = false;
-let loadPromise = null;
-async function ensureModel() { return useSupertonic(); }
-function resetModelEngine() {}
-function initModelState() { startWorker(); }
+function resetModelEngine() {
+  if (worker) { worker.terminate(); worker = null; }
+  for (const [, p] of pending) p.fail(new Error('엔진을 다시 띄웁니다'));
+  pending.clear(); finishLoad(false);
+  if (model.state === 'ready' || model.state === 'loading') setModel('idle');
+}
 function synth(text, lang) {
   return new Promise((ok, fail) => {
+    if (!worker) { fail(new Error('음성 엔진이 꺼져 있습니다')); return; }
     const id = ++reqId;
-    pending.set(id, { ok, fail });
+    const timer = setTimeout(() => { if (pending.has(id)) { diag('합성 응답 없음(90초)'); engineDied(); } }, 90000);
+    pending.set(id, { ok: v => { clearTimeout(timer); ok(v); }, fail: e => { clearTimeout(timer); fail(e); } });
     worker.postMessage({ type: 'synth', id, text, lang, voice: settings.voice, steps: settings.steps });
   });
 }
@@ -351,11 +411,16 @@ async function play(fromBlock = cur.block, fromSent = cur.sent) {
   cur = { block: i, sent: si };
   highlight(i, si);
   savePos();
+  if (settings.engine === 'supertonic' && ['idle', 'loading', 'none'].includes(model.state)) {
+    setStatus('음성 모델 불러오는 중… (처음 한 번, 잠시 걸립니다)');
+    await ensureModel();
+    if (my !== token) return;
+    setStatus('');
+  }
   if (settings.engine === 'supertonic' && model.state !== 'ready' && !warnedDevice) {
     warnedDevice = true;
-    toast(model.state === 'downloading' || model.state === 'loading'
-      ? '음성 모델을 준비하는 동안 기기 음성으로 읽습니다.'
-      : '음성 모델이 없어 기기 음성으로 읽습니다. 설정에서 모델을 받을 수 있습니다.', 4000);
+    const why = { downloading: '음성 모델을 받는 중이라', need: '음성 모델을 받지 않아서', error: '음성 모델 오류로', safe: '안전 모드라' }[model.state] || '음성 모델이 준비되지 않아';
+    toast(`${why} 기기 음성으로 읽습니다. 설정 → 음성 모델에서 확인할 수 있습니다.`, 6000);
   }
   if (!useSupertonic()) return speakWithDevice(i, si, my);
 
@@ -363,7 +428,13 @@ async function play(fromBlock = cur.block, fromSent = cur.sent) {
   if (!cachedAlready) setStatus('음성 만드는 중…');
   let rec;
   try { rec = cachedAlready || await unitAudio(i, si); }
-  catch (e) { console.error(e); toast('음성 생성 실패: ' + e.message, 5000); stop(); return; }
+  catch (e) {
+    console.error(e);
+    // 엔진이 멈췄으면 CPU로 다시 띄워 한 번 더 시도
+    if (!worker && !engineRetried && my === token) { engineRetried = true; toast('음성 엔진을 다시 띄우는 중…', 3000); return play(i, si); }
+    toast('음성 생성 실패: ' + e.message, 5000); stop(); return;
+  }
+  engineRetried = false;
   if (my !== token) return;
   setStatus('');
   internalPause = true;
@@ -372,34 +443,39 @@ async function play(fromBlock = cur.block, fromSent = cur.sent) {
   audio.src = url;
   audio.playbackRate = settings.rate;
   audio.preservesPitch = true;
-  try { await audio.play(); } catch (e) { internalPause = false; if (my === token) { playing = false; renderPlayBtn(); } return; }
+  try { await audio.play(); }
+  catch (e) {
+    internalPause = false;
+    if (my === token) { playing = false; renderPlayBtn(); setStatus('재생이 막혔습니다. ▶를 한 번 더 눌러 주세요.'); diag('재생 막힘: ' + e.name); }
+    return;
+  }
   internalPause = false;
   // 다음 문장들을 미리 만든다
   (async () => { for (const [k, j] of upcoming(i, si, 6)) { if (my !== token) break; await unitAudio(k, j).catch(() => {}); } })();
 }
-let warnedDevice = false;
+let warnedDevice = false, engineRetried = false;
 
 audio.addEventListener('ended', () => {
-  if (!playing) return;
+  if (!playing || audio.src.startsWith('data:')) return;
   if (timerDue(nextUnit(cur.block, cur.sent + 1))) return;
   play(cur.block, cur.sent + 1);
 });
-audio.addEventListener('playing', () => setStatus(''));
+audio.addEventListener('playing', () => { if (!audio.src.startsWith('data:')) setStatus(''); });
 // 전화·다른 앱 소리 등으로 시스템이 멈춘 경우: 재생 상태를 맞추고 알림
 let internalPause = false, retried = false;
 audio.addEventListener('pause', () => {
-  if (internalPause || !playing || audio.ended || !audio.paused) return;
+  if (internalPause || !playing || audio.ended || !audio.paused || audio.src.startsWith('data:')) return;
   playing = false; token++;
   renderPlayBtn(); savePos();
   setStatus('일시정지됨 — 다른 소리나 전화 때문에 멈췄습니다');
 });
 audio.addEventListener('error', () => {
-  if (!playing || retried) return;
+  if (!playing || retried || audio.src.startsWith('data:')) return;
   retried = true;
   setTimeout(() => { retried = false; }, 5000);
   play(cur.block, cur.sent);
 });
-audio.addEventListener('waiting', () => setStatus('불러오는 중…'));
+audio.addEventListener('waiting', () => { if (!audio.src.startsWith('data:')) setStatus('불러오는 중…'); });
 
 function pause() {
   playing = false; token++;
@@ -430,7 +506,22 @@ const speedMeter = { wall: 0, chars: 0 };
 const genSpeed = () => 0;
 const secPerChar = () => speedMeter.chars > 200 ? speedMeter.wall / speedMeter.chars : null;
 let seg = null;
-function unlockAudio() {}
+// 아이폰은 버튼을 누른 직후에만 소리 재생을 허용하므로, ▶를 누르는 순간 무음을 먼저 재생해 둔다
+const SILENT = (() => {
+  const b = new Uint8Array(encodeWav(new Float32Array(2205), 22050));
+  let bin = ''; for (const x of b) bin += String.fromCharCode(x);
+  return 'data:audio/wav;base64,' + btoa(bin);
+})();
+const isSilent = () => audio.src.startsWith('data:');
+function unlockAudio() {
+  if (playing) return;
+  try {
+    internalPause = true;
+    audio.src = SILENT;
+    const p = audio.play();
+    if (p) p.then(() => { audio.pause(); internalPause = false; }).catch(() => { internalPause = false; });
+  } catch { internalPause = false; }
+}
 function updateBuffer() {
   const el = $('#bufInfo');
   el.textContent = timer ? `⏲ ${timer.kind === 'time' ? Math.max(0, Math.ceil((timer.until - Date.now()) / 60000)) + '분 뒤' : timer.label + '에서'} 멈춤` : '';
@@ -601,9 +692,9 @@ function renderModelStatus() {
   const el = $('#modelStatus'), btn = $('#modelBtn'), bar = $('#modelBar');
   const map = {
     none: '확인 중…', need: '받지 않음 (지금은 기기 음성으로 읽습니다)',
-    idle: '받아 둠 — 처음 재생할 때 불러옵니다', safe: '안전 모드 — 불러오지 않음',
-    downloading: `받는 중 ${Math.round((model.p || 0) * 100)}%`, loading: '불러오는 중…',
-    ready: `준비됨 (${model.backend === 'webgpu' ? 'WebGPU 가속' : 'CPU'})`, error: '오류: ' + (model.err || ''),
+    idle: `받아 둠 — ▶를 누르면 불러옵니다 (${useCpu() ? 'CPU' : '그래픽 칩'})`, safe: '안전 모드 — 불러오지 않음',
+    downloading: `받는 중 ${Math.round((model.p || 0) * 100)}%`, loading: '불러오는 중… ' + (model.stage || ''),
+    ready: `준비됨 (${model.backend === 'webgpu' ? '그래픽 칩' : 'CPU'})`, error: '오류: ' + (model.err || ''),
     crashed: '음성 모델을 쓰다가 앱이 두 번 연달아 멈췄습니다. 지금은 기기 음성으로 읽습니다.',
   };
   el.textContent = map[model.state] || '';
@@ -623,7 +714,7 @@ function openSettings() {
   $('#setSteps').value = settings.steps; $('#stepsVal').textContent = settings.steps;
   $('#setNote').value = settings.noteMode;
   $('#setKbps').value = String(settings.kbps);
-  $('#setCpu').checked = !!settings.cpuMode;
+  $('#setGpu').value = settings.gpu || 'auto';
   $('#setTable').value = settings.tableMode;
   for (const k of Object.keys(DEFAULT_FILTERS)) { const c = $('#f_' + k); if (c) c.checked = !!f[k]; }
   $('#prebuildRow').hidden = !doc || $('#reader').hidden;
@@ -637,8 +728,8 @@ function readSettings() {
   if (+$('#setSteps').value !== settings.steps) { settings.steps = +$('#setSteps').value; settings.stepsUser = true; }
   settings.noteMode = $('#setNote').value;
   settings.kbps = +$('#setKbps').value;
-  const cpu = $('#setCpu').checked;
-  if (cpu !== !!settings.cpuMode) { settings.cpuMode = cpu; resetModelEngine(); }
+  const gpu = $('#setGpu').value;
+  if (gpu !== (settings.gpu || 'auto')) { settings.gpu = gpu; resetModelEngine(); }
   settings.tableMode = $('#setTable').value;
   for (const k of Object.keys(DEFAULT_FILTERS)) { const c = $('#f_' + k); if (c) settings.filters[k] = c.checked; }
   saveSettings();
@@ -1159,6 +1250,9 @@ function wire() {
   $('#noteClose').onclick = e => { e.preventDefault(); $('#noteDlg').close(); };
   $('#mp3Btn').onclick = e => { e.preventDefault(); exportMp3(); };
   $('#logBtn').onclick = e => { e.preventDefault(); openChangelog(); };
+  $('#diagBtn').onclick = e => { e.preventDefault(); $('#diagText').textContent = diagList().slice().reverse().join('\n') || '기록 없음'; $('#diagDlg').showModal(); };
+  $('#diagClose').onclick = e => { e.preventDefault(); $('#diagDlg').close(); };
+  $('#diagClear').onclick = e => { e.preventDefault(); try { localStorage.removeItem(DIAG); } catch {} $('#diagText').textContent = '기록 없음'; };
   $('#tocBtn').onclick = () => openToc();
   $('#tocClose').onclick = e => { e.preventDefault(); $('#tocDlg').close(); };
   $('#tocSkip').onclick = e => { e.preventDefault(); $('#tocDlg').close(); skipSection(); };

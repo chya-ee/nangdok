@@ -108,7 +108,13 @@
         </select>
         <small>MP3로 내보낼 때 쓰는 음질입니다.</small>
       </label>
-      <input type="checkbox" id="setCpu" hidden>
+      <label>음성 엔진 실행 방식
+        <select id="setGpu">
+          <option value="auto">자동 (아이폰·아이패드는 CPU, PC는 그래픽 칩)</option>
+          <option value="gpu">그래픽 칩 (빠름)</option>
+          <option value="cpu">CPU (안정)</option>
+        </select>
+      </label>
       <button id="previewBtn" class="ghost">미리듣기</button>
     </fieldset>
 
@@ -163,6 +169,7 @@
       <p id="appVersion" class="hint"></p>
       <button id="checkUpdate" class="ghost">업데이트 확인</button>
       <button id="logBtn" class="ghost">업데이트 기록</button>
+      <button id="diagBtn" class="ghost">진단 기록</button>
       <p class="hint">아이디어 출처: naisdw 님의 <a href="https://daewonnoh.github.io/geulsum/" target="_blank" rel="noopener">「글숨(Geulsum)」</a> · 음성 모델: Supertonic 3 (Supertone, OpenRAIL-M)</p>
     </fieldset>
 
@@ -199,6 +206,15 @@
     <div id="dictRows" class="dict-rows"></div>
     <button id="dictAdd" class="ghost">+ 항목 추가</button>
     <div class="sheet-foot"><button id="dictCancel" class="ghost">취소</button><button id="dictSave" class="primary">저장</button></div>
+  </form>
+</dialog>
+
+<dialog id="diagDlg">
+  <form method="dialog" class="sheet">
+    <h2>진단 기록</h2>
+    <p class="hint">음성 엔진이 거친 단계입니다(최근 것이 위). 문제가 생기면 이 화면을 캡처해 보내 주세요.</p>
+    <pre id="diagText" class="diag-text"></pre>
+    <div class="sheet-foot"><button id="diagClear" class="ghost">지우기</button><button id="diagClose" class="primary">닫기</button></div>
   </form>
 </dialog>
 
