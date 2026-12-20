@@ -45,8 +45,9 @@ export function matterSkips(blocks) {
 
 const HANJA = '\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF';
 const RE_HANJA_ONLY = new RegExp(`^[${HANJA}\\s·,、]+$`);
-const RE_HANJA_LATIN = new RegExp(`^[${HANJA}A-Za-z\\s·,、.'’&\\-]+$`);
-const RE_LATIN_ONLY = /^[A-Za-z\s.,'’&\-:;\/]+$/;
+const LAT = 'A-Za-z\u00C0-\u024F';   // 프랑스어·독일어 글자(é, ü 등) 포함
+const RE_HANJA_LATIN = new RegExp(`^[${HANJA}${LAT}\\s·,、.'’&\\-;]+$`);
+const RE_LATIN_ONLY = new RegExp(`^[${LAT}\\s.,'’&\\-:;/]+$`);
 const RE_YEAR = /(?:^|[^\d])(1[5-9]\d\d|20\d\d)[a-z]?(?!\d)/;
 
 function isCitation(inner, prevChar) {
@@ -71,7 +72,7 @@ function isGloss(inner, prevChar, f) {
   if (f.hanja && RE_HANJA_ONLY.test(s)) return true;
   const afterHangul = /[가-힣]/.test(prevChar || '');
   if (f.gloss && afterHangul && s.length <= 80) {
-    if (RE_LATIN_ONLY.test(s) && /[A-Za-z]{2}/.test(s)) return true;
+    if (RE_LATIN_ONLY.test(s) && /[A-Za-z\u00C0-\u024F]{2}/.test(s)) return true;
     if (f.hanja && RE_HANJA_LATIN.test(s)) return true;
   }
   return false;
@@ -97,9 +98,12 @@ export function markSkips(text, f, opts = {}) {
       }
       if (j < text.length) {
         const inner = text.slice(i + 1, j);
-        const prev = (buf || (out.length ? out[out.length - 1].t : '')).slice(-1);
+        const prev = (buf || (out.length ? out[out.length - 1].t : '')).replace(/\s+$/, '').slice(-1);
         if ((f.citation && isCitation(inner, prev)) || isGloss(inner, prev, f)) {
-          push(buf, false); buf = '';
+          // "수행성 (performativity)은"처럼 괄호 앞 띄어쓰기가 있고 뒤에 조사가 붙으면 그 띄어쓰기도 함께 뺀다
+          const sp = /[가-힣]/.test(text[j + 1] || '') ? (buf.match(/\s+$/) || [''])[0] : '';
+          push(buf.slice(0, buf.length - sp.length), false); buf = '';
+          if (sp) { push(sp + text.slice(i, j + 1), true); i = j + 1; continue; }
           push(text.slice(i, j + 1), true);
           i = j + 1;
           continue;

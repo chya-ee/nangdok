@@ -10,7 +10,7 @@ const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const parseXml = s => new DOMParser().parseFromString(s, 'application/xml');
 const ENGINE_VER = 'st3-v1';
-export const APP_VERSION = '0.5.4';
+export const APP_VERSION = '0.5.5';
 const VOICE_NAMES = { F1: '여성 1', F2: '여성 2', F3: '여성 3', F4: '여성 4', F5: '여성 5', M1: '남성 1', M2: '남성 2', M3: '남성 3', M4: '남성 4', M5: '남성 5' };
 const RATES = [0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.75, 2.0];
 
@@ -451,7 +451,7 @@ async function play(fromBlock = cur.block, fromSent = cur.sent) {
   }
   internalPause = false;
   // 다음 문장들을 미리 만든다
-  (async () => { for (const [k, j] of upcoming(i, si, 6)) { if (my !== token) break; await unitAudio(k, j).catch(() => {}); } })();
+  (async () => { for (const [k, j] of upcoming(i, si, 30)) { if (my !== token) break; await unitAudio(k, j).catch(() => {}); } })();
 }
 let warnedDevice = false, engineRetried = false;
 
@@ -1306,5 +1306,13 @@ renderPlayBtn();
 initModelState();
 show('home');
 setupUpdates();
+if ('serviceWorker' in navigator && !self.crossOriginIsolated) {
+  navigator.serviceWorker.ready.then(() => {
+    if (self.crossOriginIsolated || !navigator.serviceWorker.controller) return;
+    if (sessionStorage.getItem('nangdok-coi-reload')) return;   // 한 번만
+    sessionStorage.setItem('nangdok-coi-reload', '1');
+    location.reload();
+  });
+}
 announceUpdate();
 
