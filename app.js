@@ -10,7 +10,7 @@ const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const parseXml = s => new DOMParser().parseFromString(s, 'application/xml');
 const ENGINE_VER = 'st3-v1';
-export const APP_VERSION = '0.5.1';
+export const APP_VERSION = '0.5.2';
 const VOICE_NAMES = { F1: '여성 1', F2: '여성 2', F3: '여성 3', F4: '여성 4', F5: '여성 5', M1: '남성 1', M2: '남성 2', M3: '남성 3', M4: '남성 4', M5: '남성 5' };
 const RATES = [0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.75, 2.0];
 
@@ -46,7 +46,7 @@ function initModelState() {
   if (ls.get(ACTIVE_FLAG)) { crashes++; ls.set(CRASH_COUNT, String(crashes)); ls.del(ACTIVE_FLAG); }
   if (SAFE) { setModel('safe'); toast('안전 모드: 음성 모델을 불러오지 않습니다.', 4000); return; }
   if (crashes >= 2) { setModel('crashed'); return; }
-  modelCached().then(ok => setModel(ok ? 'idle' : 'need'));
+  cachedCheck = modelCached().then(ok => { if (model.state === 'none') setModel(ok ? 'idle' : 'need'); });
 }
 const modelInUse = () => model.state === 'loading' || model.state === 'ready';
 document.addEventListener('visibilitychange', () => { if (document.hidden) ls.del(ACTIVE_FLAG); else if (modelInUse()) ls.set(ACTIVE_FLAG, '1'); });
@@ -76,8 +76,13 @@ function startWorker() {
 }
 function finishLoad(ok) { if (loadResolve) { loadResolve(ok); loadResolve = null; loadPromise = null; } }
 // 재생·미리 만들기·내보내기 직전에 부른다. 준비되면 true
-function ensureModel() {
-  if (settings.engine !== 'supertonic' || SAFE) return Promise.resolve(false);
+let cachedCheck = null;
+async function ensureModel() {
+  if (settings.engine !== 'supertonic' || SAFE) return false;
+  if (model.state === 'none') { await (cachedCheck || Promise.resolve()); }
+  return ensureModelNow();
+}
+function ensureModelNow() {
   if (model.state === 'ready') return Promise.resolve(true);
   if (loadPromise) return loadPromise;
   if (model.state !== 'idle' && model.state !== 'loading') return Promise.resolve(false);
@@ -411,6 +416,24 @@ function makeUnits(units) {
 }
 const unitAudio = async (i, si) => (await makeUnits([[i, si]]))[0];
 
+// 아이폰은 버튼을 누른 직후에만 소리 재생을 허용한다.
+// ▶를 누르는 순간 들리지 않는 짧은 소리를 먼저 재생해 두면, 모델을 불러온 뒤 시작하는 음성도 막히지 않는다.
+const SILENT = (() => {
+  const b = new Uint8Array(encodeWav(new Float32Array(2205), 22050));
+  let bin = ''; for (const x of b) bin += String.fromCharCode(x);
+  return 'data:audio/wav;base64,' + btoa(bin);
+})();
+function unlockAudio() {
+  if (playing) return;
+  try {
+    internalPause = true;
+    audio.src = SILENT;
+    const p = audio.play();
+    if (p) p.then(() => { audio.pause(); internalPause = false; }).catch(() => { internalPause = false; });
+  } catch { internalPause = false; }
+  if ('speechSynthesis' in window && settings.engine !== 'supertonic') { try { speechSynthesis.resume(); } catch {} }
+}
+
 /* ---------- 재생: 만들어 둔 문장들을 MP3 하나로 이어 붙여 재생 ----------
    한 파일이 끝날 때까지는 코드가 돌지 않아도 되므로, 아이폰에서 다른 앱을 써도 계속 들린다. */
 const audio = $('#audio');
@@ -459,17 +482,16 @@ async function play(fromBlock = cur.block, fromSent = cur.sent, offset = 0) {
   cur = { block: i, sent: si };
   highlight(i, si);
   savePos();
-  if (settings.engine === 'supertonic' && (model.state === 'idle' || model.state === 'loading')) {
-    setStatus('음성 모델 불러오는 중…');
+  if (settings.engine === 'supertonic' && ['idle', 'loading', 'none'].includes(model.state)) {
+    setStatus('음성 모델 불러오는 중… (처음 한 번, 몇 초 걸립니다)');
     await ensureModel();
     if (my !== token) return;
     setStatus('');
   }
   if (settings.engine === 'supertonic' && model.state !== 'ready' && !warnedDevice) {
     warnedDevice = true;
-    toast(model.state === 'downloading' || model.state === 'loading'
-      ? '음성 모델을 준비하는 동안 기기 음성으로 읽습니다.'
-      : '음성 모델이 없어 기기 음성으로 읽습니다. 설정에서 모델을 받을 수 있습니다.', 4000);
+    const why = { downloading: '음성 모델을 받는 중이라', need: '음성 모델을 받지 않아서', crashed: '음성 모델을 쓰다 앱이 멈춘 적이 있어', error: '음성 모델 오류로', safe: '안전 모드라' }[model.state] || '음성 모델이 준비되지 않아';
+    toast(`${why} 기기 음성으로 읽습니다. 설정 → 음성 모델에서 확인할 수 있습니다.`, 6000);
   }
   if (!useSupertonic()) return speakWithDevice(i, si, my);
 
@@ -492,7 +514,12 @@ async function startSegment(s, offset, my) {
   audio.preservesPitch = true;
   if (offset > 0) await new Promise(ok => { audio.addEventListener('loadedmetadata', ok, { once: true }); setTimeout(ok, 1500); });
   if (offset > 0) try { audio.currentTime = offset; } catch {}
-  try { await audio.play(); } catch (e) { internalPause = false; if (my === token) { playing = false; renderPlayBtn(); } return; }
+  try { await audio.play(); }
+  catch (e) {
+    internalPause = false;
+    if (my === token) { playing = false; renderPlayBtn(); setStatus('재생이 막혔습니다. ▶를 한 번 더 눌러 주세요.'); }
+    return;
+  }
   internalPause = false;
   if (old) setTimeout(() => URL.revokeObjectURL(old), 2000);
   setStatus('');
@@ -563,29 +590,30 @@ function updateBuffer() {
 }
 let warnedDevice = false;
 
+const isSilent = () => audio.src.startsWith('data:');   // 재생 권한 확보용 무음
 audio.addEventListener('ended', () => {
-  if (!playing || !seg) return;
+  if (!playing || !seg || isSilent()) return;
   const n = after(seg.end);
   if (timerDue(n)) return;
   if (!n) { stop(); toast('끝까지 읽었습니다.'); return; }
   play(n[0], n[1]);
 });
-audio.addEventListener('playing', () => setStatus(''));
+audio.addEventListener('playing', () => { if (!isSilent()) setStatus(''); });
 // 전화·다른 앱 소리 등으로 시스템이 멈춘 경우: 재생 상태를 맞추고 알림
 let internalPause = false, retried = false;
 audio.addEventListener('pause', () => {
-  if (internalPause || !playing || audio.ended || !audio.paused) return;
+  if (internalPause || !playing || audio.ended || !audio.paused || isSilent()) return;
   playing = false; token++;
   renderPlayBtn(); savePos(); updateBuffer();
   setStatus('일시정지됨 — 다른 소리나 전화 때문에 멈췄습니다');
 });
 audio.addEventListener('error', () => {
-  if (!playing || retried) return;
+  if (!playing || retried || isSilent()) return;
   retried = true;
   setTimeout(() => { retried = false; }, 5000);
   play(cur.block, cur.sent);
 });
-audio.addEventListener('waiting', () => setStatus('불러오는 중…'));
+audio.addEventListener('waiting', () => { if (!isSilent()) setStatus('불러오는 중…'); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { updateBuffer(); if (playing && useSupertonic()) generateAhead(token); } });
 
 function pause() {
@@ -665,7 +693,7 @@ function savePos() {
 function updateMediaSession() {
   if (!('mediaSession' in navigator) || !doc) return;
   navigator.mediaSession.metadata = new MediaMetadata({ title: doc.title, artist: '낭독', artwork: [{ src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png' }] });
-  navigator.mediaSession.setActionHandler('play', () => play());
+  navigator.mediaSession.setActionHandler('play', () => { unlockAudio(); play(); });
   navigator.mediaSession.setActionHandler('pause', () => pause());
   navigator.mediaSession.setActionHandler('nexttrack', () => jump(1));
   navigator.mediaSession.setActionHandler('previoustrack', () => jump(-1));
@@ -1282,7 +1310,7 @@ function wire() {
   };
   $('#prebuildBtn').onclick = e => { e.preventDefault(); prebuildAll(); };
 
-  $('#playBtn').onclick = () => playing ? pause() : play();
+  $('#playBtn').onclick = () => { if (playing) pause(); else { unlockAudio(); play(); } };
   $('#prevBtn').onclick = () => jump(-1);
   $('#nextBtn').onclick = () => jump(1);
   $('#rateBtn').onclick = () => {
@@ -1342,6 +1370,7 @@ function wire() {
     const i = +s.dataset.i, si = +s.dataset.s;
     if (!speakable(i)) return;
     cur = { block: i, sent: si };
+    unlockAudio();
     play(i, si);
   });
   document.addEventListener('keydown', e => {
