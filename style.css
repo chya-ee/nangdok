@@ -145,3 +145,5 @@ body.orig-open .player { display: none; }
 .sumBtn.on { background: var(--line); color: inherit; }
 .sumBox { margin: -.6em 0 1.05em; padding: .6em .8em; border-radius: 8px; background: color-mix(in srgb, var(--line) 45%, transparent); font-size: .9em; line-height: 1.6; }
 .sumLab { font-size: .78em; color: var(--muted); margin-bottom: .2em; }
+.corner { position: fixed; right: max(12px, env(safe-area-inset-right)); bottom: max(10px, env(safe-area-inset-bottom)); font-size: 12px; color: var(--muted); pointer-events: none; }
+.home-main { padding-bottom: 40px; }

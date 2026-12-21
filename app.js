@@ -11,7 +11,7 @@ const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const parseXml = s => new DOMParser().parseFromString(s, 'application/xml');
 const ENGINE_VER = 'st3-v1';
-export const APP_VERSION = '0.6.1';
+export const APP_VERSION = '0.6.2';
 const VOICE_NAMES = { F1: '여성 1', F2: '여성 2', F3: '여성 3', F4: '여성 4', F5: '여성 5', M1: '남성 1', M2: '남성 2', M3: '남성 3', M4: '남성 4', M5: '남성 5' };
 const RATES = [0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.75, 2.0];
 
@@ -1360,6 +1360,7 @@ function wire() {
   $('#settings').addEventListener('close', readSettings);
   $('#setSteps').oninput = e => $('#stepsVal').textContent = e.target.value;
   $('#previewBtn').onclick = e => { e.preventDefault(); previewVoice(); };
+  $('#homeVer').textContent = `v${APP_VERSION} · 만든이 이차연`;
   $('#gemTest').onclick = async e => {
     e.preventDefault();
     const k = $('#setGemKey').value.trim();
