@@ -138,3 +138,10 @@ body.orig-open .player { display: none; }
 .dict-row input { min-width: 0; }
 
 .diag-text { font-size: 11px; line-height: 1.5; white-space: pre-wrap; background: var(--bg); padding: 10px; border-radius: 8px; max-height: 50vh; overflow: auto; margin: 0; }
+
+/* 문단 요약 */
+.sumBtn { font: inherit; font-size: .72em; line-height: 1; vertical-align: .15em; margin-right: .45em; padding: .3em .45em; min-width: 1.9em; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: var(--muted); cursor: pointer; }
+.sumBtn.ai { border-color: color-mix(in srgb, var(--accent, #4a7) 60%, var(--line)); }
+.sumBtn.on { background: var(--line); color: inherit; }
+.sumBox { margin: 0 0 .5em; padding: .6em .8em; border-radius: 8px; background: color-mix(in srgb, var(--line) 45%, transparent); font-size: .9em; line-height: 1.6; }
+.sumLab { font-size: .78em; color: var(--muted); margin-bottom: .2em; }

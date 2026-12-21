@@ -1,9 +1,9 @@
 // 오프라인용 서비스 워커: 앱 파일과 CDN 라이브러리를 보관
-const VERSION = '0.5.6';
+const VERSION = '0.6.0';
 const SHELL = 'nangdok-shell-' + VERSION;
 const LIB = 'nangdok-lib-v1';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'parsers.js', 'textproc.js', 'engine.js', 'store.js',
-  'tts-worker.js', 'mp3.js', 'changelog.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
+  'tts-worker.js', 'mp3.js', 'changelog.js', 'summarize.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)));

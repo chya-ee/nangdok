@@ -5,17 +5,18 @@ import { encodeWav } from './engine.js';
 import { ensureLame, encodeMp3, mp3Duration } from './mp3.js';
 import * as store from './store.js';
 import { CHANGELOG } from './changelog.js';
+import { extractive, pickModel, geminiBatch } from './summarize.js';
 
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const parseXml = s => new DOMParser().parseFromString(s, 'application/xml');
 const ENGINE_VER = 'st3-v1';
-export const APP_VERSION = '0.5.6';
+export const APP_VERSION = '0.6.0';
 const VOICE_NAMES = { F1: '여성 1', F2: '여성 2', F3: '여성 3', F4: '여성 4', F5: '여성 5', M1: '남성 1', M2: '남성 2', M3: '남성 3', M4: '남성 4', M5: '남성 5' };
 const RATES = [0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.75, 2.0];
 
 /* ---------- 설정 ---------- */
-const DEFAULTS = { gap: 'normal', dict: DEFAULT_DICT, engine: 'supertonic', voice: 'F1', steps: 8, kbps: 48, rate: 1.0, noteMode: 'skip', tableMode: 'skip', fontSize: 18, filters: { ...DEFAULT_FILTERS } };
+const DEFAULTS = { gemKey: '', gemModel: '', gap: 'normal', dict: DEFAULT_DICT, engine: 'supertonic', voice: 'F1', steps: 8, kbps: 48, rate: 1.0, noteMode: 'skip', tableMode: 'skip', fontSize: 18, filters: { ...DEFAULT_FILTERS } };
 let settings = (() => {
   try {
     const s = JSON.parse(localStorage.getItem('nangdok-settings') || '{}');
@@ -280,6 +281,13 @@ function renderDoc() {
     const el = document.createElement(it.type === 'h' ? 'h3' : 'p');
     el.className = 'blk ' + it.type + (speakable(i) ? '' : ' mute') + (it.hiddenNote ? ' hidden-note' : '');
     el.dataset.i = i;
+    if (sumEligible(i)) {
+      const b = document.createElement('button');
+      b.className = 'sumBtn'; b.textContent = '요'; b.dataset.i = i;
+      b.title = '문단 요약 보기'; b.setAttribute('aria-label', '문단 요약 보기');
+      if (sumOf(i).ai) b.classList.add('ai');
+      el.appendChild(b);
+    }
     it.sentences.forEach((s, si) => {
       const sp = document.createElement('span');
       sp.className = 'sent' + (s.note ? ' inline-note' : '');
@@ -302,6 +310,88 @@ function renderDoc() {
   });
 }
 
+/* ---------- 문단 요약 ---------- */
+const sumSents = i => plan[i].sentences.filter(s => !s.note).map(textOf);
+const sumEligible = i => { const it = plan[i]; return it && it.type === 'p' && !it.matter && sumSents(i).length >= 3; };
+const sumHash = i => hash(doc.blocks[plan[i].src].text);
+function sumOf(i) {
+  const ai = doc.sums?.[sumHash(i)];
+  return { ai, ex: ai ? null : extractive(sumSents(i)) };
+}
+function renderSumBox(box, i) {
+  const { ai, ex } = sumOf(i);
+  box.innerHTML = '';
+  const lab = document.createElement('div'); lab.className = 'sumLab';
+  lab.textContent = ai ? 'AI 요약' : settings.gemKey ? '핵심 문장 · AI 요약 만드는 중' : '핵심 문장';
+  const t = document.createElement('div'); t.className = 'sumText';
+  t.textContent = ai || ex.join(' ');
+  box.append(lab, t);
+}
+function toggleSum(i) {
+  const el = $(`#content .blk[data-i="${i}"]`);
+  if (!el) return;
+  const open = el.previousElementSibling?.classList.contains('sumBox') ? el.previousElementSibling : null;
+  el.querySelector('.sumBtn')?.classList.toggle('on', !open);
+  if (open) { open.remove(); return; }
+  const box = document.createElement('div');
+  box.className = 'sumBox'; box.dataset.i = i;
+  renderSumBox(box, i);
+  el.before(box);
+}
+function refreshSum(i) {
+  const el = $(`#content .blk[data-i="${i}"]`);
+  if (!el) return;
+  el.querySelector('.sumBtn')?.classList.add('ai');
+  const box = el.previousElementSibling;
+  if (box?.classList.contains('sumBox')) renderSumBox(box, i);
+}
+let sumToken = 0;
+const sumStatus = t => { const e = $('#sumStatus'); if (e) e.textContent = t; };
+async function startSummaries() {
+  const my = ++sumToken;
+  const d = doc;
+  if (!d || !settings.gemKey) { sumStatus(''); return; }
+  d.sums = d.sums || {};
+  // 지금 읽는 곳부터, 그다음 앞쪽
+  const all = plan.map((_, i) => i).filter(sumEligible);
+  const todo = [...all.filter(i => i >= cur.block), ...all.filter(i => i < cur.block).reverse()].filter(i => !d.sums[sumHash(i)]);
+  const total = all.length;
+  const done = () => all.filter(i => d.sums[sumHash(i)]).length;
+  const alive = () => my === sumToken && doc === d && settings.gemKey;
+  if (!todo.length) { sumStatus(`이 문서 요약 완료 (${total}문단)`); return; }
+  try {
+    if (!settings.gemModel) { settings.gemModel = await pickModel(settings.gemKey); saveSettings(); }
+  } catch (e) { sumStatus(e.message); return; }
+  let failures = 0;
+  while (todo.length && alive()) {
+    // 한 번에 10문단, 약 6000자까지
+    const batch = []; let len = 0;
+    while (todo.length && batch.length < 10) {
+      const t = d.blocks[plan[todo[0]].src].text;
+      if (batch.length && len + t.length > 6000) break;
+      batch.push(todo.shift()); len += t.length;
+    }
+    sumStatus(`AI 요약 만드는 중… ${done()}/${total}`);
+    try {
+      const out = await geminiBatch(settings.gemKey, settings.gemModel, batch.map(i => d.blocks[plan[i].src].text));
+      if (!alive()) return;
+      batch.forEach((i, k) => { if (out[k]) { d.sums[sumHash(i)] = out[k]; refreshSum(i); } });
+      store.putDoc(d);
+      failures = 0;
+    } catch (e) {
+      if (!alive()) return;
+      if (/모델|not found|is not supported/i.test(e.message) && failures === 0) { settings.gemModel = ''; saveSettings(); try { settings.gemModel = await pickModel(settings.gemKey); saveSettings(); } catch {} }
+      todo.unshift(...batch);
+      if (++failures >= 3 || !e.retry && failures >= 2) { sumStatus(`${e.message} (${done()}/${total})`); return; }
+      sumStatus(e.message);
+      await new Promise(r => setTimeout(r, 60000));
+      continue;
+    }
+    await new Promise(r => setTimeout(r, 4500));   // 무료 등급 분당 한도 안쪽으로
+  }
+  if (alive()) sumStatus(`이 문서 요약 완료 (${done()}/${total}문단)`);
+}
+
 async function openDoc(id) {
   doc = await store.getDoc(id);
   if (!doc) return;
@@ -317,6 +407,7 @@ async function openDoc(id) {
   renderDoc();
   highlight(cur.block, cur.sent, true);
   updateMediaSession();
+  startSummaries();
 }
 
 /* ---------- 음성 생성 ---------- */
@@ -767,6 +858,7 @@ function openSettings() {
   $('#setNote').value = settings.noteMode;
   $('#setKbps').value = String(settings.kbps);
   $('#setGap').value = settings.gap || 'normal';
+  $('#setGemKey').value = settings.gemKey || '';
   $('#setGpu').value = settings.gpu || 'auto';
   $('#setTable').value = settings.tableMode;
   for (const k of Object.keys(DEFAULT_FILTERS)) { const c = $('#f_' + k); if (c) c.checked = !!f[k]; }
@@ -782,6 +874,9 @@ function readSettings() {
   settings.noteMode = $('#setNote').value;
   settings.kbps = +$('#setKbps').value;
   settings.gap = $('#setGap').value;
+  const gk = $('#setGemKey').value.trim();
+  const keyChanged = gk !== (settings.gemKey || '');
+  if (keyChanged) { settings.gemKey = gk; settings.gemModel = ''; }
   const gpu = $('#setGpu').value;
   if (gpu !== (settings.gpu || 'auto')) { settings.gpu = gpu; resetModelEngine(); }
   settings.tableMode = $('#setTable').value;
@@ -792,6 +887,7 @@ function readSettings() {
     pause();
     buildPlan(); renderDoc(); highlight(cur.block, cur.sent, true);
     if (wasPlaying) play();
+    if (keyChanged) startSummaries();
   }
 }
 async function previewVoice() {
@@ -1264,6 +1360,13 @@ function wire() {
   $('#settings').addEventListener('close', readSettings);
   $('#setSteps').oninput = e => $('#stepsVal').textContent = e.target.value;
   $('#previewBtn').onclick = e => { e.preventDefault(); previewVoice(); };
+  $('#gemTest').onclick = async e => {
+    e.preventDefault();
+    const k = $('#setGemKey').value.trim();
+    if (!k) { sumStatus('키를 먼저 넣어 주세요.'); return; }
+    sumStatus('확인 중…');
+    try { const m = await pickModel(k); sumStatus(`사용 가능 (${m})`); } catch (err) { sumStatus(err.message); }
+  };
   $('#modelBtn').onclick = e => { e.preventDefault(); downloadModel(); };
   $('#modelClear').onclick = e => {
     e.preventDefault();
@@ -1330,6 +1433,8 @@ function wire() {
   });
   $('#content').addEventListener('contextmenu', e => { if (e.target.closest('.sent')) e.preventDefault(); });
   $('#content').addEventListener('click', e => {
+    const sb = e.target.closest('.sumBtn');
+    if (sb) { e.stopPropagation(); toggleSum(+sb.dataset.i); return; }
     const fn = e.target.closest('.fn');
     if (fn) { e.stopPropagation(); showNote(+fn.dataset.n); return; }
     if (pressed) { pressed = false; return; }
