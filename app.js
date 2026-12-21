@@ -11,7 +11,7 @@ const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const parseXml = s => new DOMParser().parseFromString(s, 'application/xml');
 const ENGINE_VER = 'st3-v1';
-export const APP_VERSION = '0.6.0';
+export const APP_VERSION = '0.6.1';
 const VOICE_NAMES = { F1: '여성 1', F2: '여성 2', F3: '여성 3', F4: '여성 4', F5: '여성 5', M1: '남성 1', M2: '남성 2', M3: '남성 3', M4: '남성 4', M5: '남성 5' };
 const RATES = [0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.75, 2.0];
 
@@ -281,13 +281,6 @@ function renderDoc() {
     const el = document.createElement(it.type === 'h' ? 'h3' : 'p');
     el.className = 'blk ' + it.type + (speakable(i) ? '' : ' mute') + (it.hiddenNote ? ' hidden-note' : '');
     el.dataset.i = i;
-    if (sumEligible(i)) {
-      const b = document.createElement('button');
-      b.className = 'sumBtn'; b.textContent = '요'; b.dataset.i = i;
-      b.title = '문단 요약 보기'; b.setAttribute('aria-label', '문단 요약 보기');
-      if (sumOf(i).ai) b.classList.add('ai');
-      el.appendChild(b);
-    }
     it.sentences.forEach((s, si) => {
       const sp = document.createElement('span');
       sp.className = 'sent' + (s.note ? ' inline-note' : '');
@@ -306,6 +299,13 @@ function renderDoc() {
       el.appendChild(sp);
       el.appendChild(document.createTextNode(' '));
     });
+    if (sumEligible(i)) {
+      const b = document.createElement('button');
+      b.className = 'sumBtn'; b.textContent = '요'; b.dataset.i = i;
+      b.title = '문단 요약 보기'; b.setAttribute('aria-label', '문단 요약 보기');
+      if (sumOf(i).ai) b.classList.add('ai');
+      el.appendChild(b);
+    }
     box.appendChild(el);
   });
 }
@@ -330,19 +330,19 @@ function renderSumBox(box, i) {
 function toggleSum(i) {
   const el = $(`#content .blk[data-i="${i}"]`);
   if (!el) return;
-  const open = el.previousElementSibling?.classList.contains('sumBox') ? el.previousElementSibling : null;
+  const open = el.nextElementSibling?.classList.contains('sumBox') ? el.nextElementSibling : null;
   el.querySelector('.sumBtn')?.classList.toggle('on', !open);
   if (open) { open.remove(); return; }
   const box = document.createElement('div');
   box.className = 'sumBox'; box.dataset.i = i;
   renderSumBox(box, i);
-  el.before(box);
+  el.after(box);
 }
 function refreshSum(i) {
   const el = $(`#content .blk[data-i="${i}"]`);
   if (!el) return;
   el.querySelector('.sumBtn')?.classList.add('ai');
-  const box = el.previousElementSibling;
+  const box = el.nextElementSibling;
   if (box?.classList.contains('sumBox')) renderSumBox(box, i);
 }
 let sumToken = 0;
