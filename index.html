@@ -33,6 +33,7 @@
     <h2 class="section-title">내 문서</h2>
     <p id="emptyLib" class="hint">아직 연 문서가 없습니다.</p>
     <ul id="library"></ul>
+    <p><button id="backupBtn" class="ghost small">백업·다른 기기로 옮기기</button></p>
     <p class="credit">이 앱은 naisdw 님이 만든 논문 낭독 앱 「글숨(Geulsum)」에서 아이디어를 얻어 만들었습니다.
       <a href="https://daewonnoh.github.io/geulsum/" target="_blank" rel="noopener">글숨 사이트</a></p>
   </main>
@@ -44,6 +45,7 @@
     <button id="backBtn" class="icon-btn" aria-label="목록으로">‹</button>
     <h1 id="docTitle" class="doc-head"></h1>
     <button id="origBtn" class="icon-btn small" aria-label="원본 보기" title="원본 보기">원본</button>
+    <button id="findBtn" class="icon-btn small" aria-label="본문 검색" title="본문 검색 (F)">검색</button>
     <button id="tocBtn" class="icon-btn small" aria-label="목차" title="목차 (T)">목차</button>
     <button id="notesBtn" class="icon-btn small" aria-label="노트" title="형광펜·메모 모아 보기">노트</button>
     <button id="fontDown" class="icon-btn small" aria-label="글자 작게">가−</button>
@@ -53,7 +55,7 @@
   <main id="content"></main>
   <div id="jobBar" class="job-bar" hidden><span id="jobText"></span><span id="jobBtns"></span></div>
   <footer class="player">
-    <div class="status-row"><div id="status" class="status"></div><button id="timerBtn" class="timer-btn">타이머</button></div>
+    <div class="status-row"><div id="status" class="status"></div><button id="hlOnlyBtn" class="timer-btn on" hidden>형광펜만 듣는 중 ✕</button><button id="timerBtn" class="timer-btn">타이머</button></div>
     <div id="bufInfo" class="status buf"></div>
     <div class="controls">
       <button id="hlBtn" class="tool" aria-label="지금 문장에 형광펜" title="형광펜 (H)"><span class="hl-swatch"></span>형광펜</button>
@@ -163,7 +165,7 @@
 
     <fieldset>
       <legend>문단 요약</legend>
-      <small>문단 앞의 <b>요</b>를 누르면 요약이 펼쳐집니다. 키가 없으면 문단의 핵심 문장을 골라 보여 줍니다.</small>
+      <small>문단 끝의 <b>요</b>를 누르면 요약이 펼쳐집니다. 키가 없으면 문단의 핵심 문장을 골라 보여 줍니다.</small>
       <label>Gemini API 키 (선택)
         <input id="setGemKey" type="password" autocomplete="off" spellcheck="false" placeholder="AIza…">
         <small>키를 넣으면 AI가 문단마다 한두 문장으로 요약합니다. 무료 등급은 하루 사용량 제한이 있고, 보낸 문단이 Google 제품 개선에 쓰일 수 있습니다. 키는 이 기기에만 저장됩니다. 키는 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>에서 받을 수 있습니다.</small>
@@ -194,6 +196,39 @@
     </fieldset>
 
     <div class="sheet-foot"><button id="setClose" class="primary">닫기</button></div>
+  </form>
+</dialog>
+
+<dialog id="findDlg">
+  <form method="dialog" class="sheet">
+    <h2>본문 검색</h2>
+    <input id="findText" type="text" enterkeyhint="search" autocomplete="off" aria-label="찾을 말" placeholder="찾을 말 (예: 수행성)">
+    <p id="findCount" class="hint" aria-live="polite"></p>
+    <ul id="findList" class="find-list"></ul>
+    <div class="sheet-foot"><button id="findClose" type="button" class="primary">닫기</button></div>
+  </form>
+</dialog>
+
+<dialog id="rateDlg">
+  <form method="dialog" class="sheet">
+    <h2>재생 속도</h2>
+    <div id="rateGrid" class="rate-grid"></div>
+    <div class="sheet-foot"><button id="rateClose" class="primary">닫기</button></div>
+  </form>
+</dialog>
+
+<dialog id="backupDlg">
+  <form method="dialog" class="sheet">
+    <h2>백업·다른 기기로 옮기기</h2>
+    <p class="hint">문서, 형광펜, 메모, 읽던 위치, 요약, 발음 사전을 파일 하나에 담습니다. 다른 기기에서 그 파일을 불러오면 이어서 들을 수 있습니다. 만들어 둔 음성과 Gemini 키는 담지 않습니다.</p>
+    <label class="check"><input type="checkbox" id="bkFiles" checked> 원본 파일도 담기 <span id="bkSize" class="hint"></span></label>
+    <button id="bkMake" class="ghost">백업 만들기</button>
+    <button id="bkSave" class="primary" hidden>저장하기</button>
+    <button id="bkLoad" class="ghost">백업 불러오기</button>
+    <input id="bkInput" type="file" accept=".zip,application/zip" hidden>
+    <p class="hint">불러오면 이 기기의 문서와 합칩니다. 같은 문서는 형광펜과 메모를 모두 남기고, 읽던 위치는 더 최근 것을 씁니다.</p>
+    <p id="bkState" class="hint" aria-live="polite"></p>
+    <div class="sheet-foot"><button id="bkClose" class="ghost">닫기</button></div>
   </form>
 </dialog>
 
@@ -271,7 +306,7 @@
     <p class="hint">문장을 길게 누르거나 두 번 누르면 형광펜, 아래 ✎ 메모 버튼으로 메모를 남깁니다.</p>
     <p id="notesEmpty" class="hint">아직 형광펜이나 메모가 없습니다.</p>
     <ul id="notesList" class="notes-list"></ul>
-    <div class="sheet-foot"><button id="notesClose" class="ghost">닫기</button><button id="mdBtn" class="primary">Markdown으로 내보내기</button></div>
+    <div class="sheet-foot"><button id="notesClose" class="ghost">닫기</button><button id="hlPlay" class="ghost">형광펜만 듣기</button><button id="mdBtn" class="primary">Markdown으로 내보내기</button></div>
   </form>
 </dialog>
 

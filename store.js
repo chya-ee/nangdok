@@ -39,6 +39,7 @@ export async function deleteDoc(id) {
 }
 export const putMemo = rec => tx('memos', 'readwrite', s => req(s.put(rec)));
 export const getMemo = id => tx('memos', 'readonly', s => req(s.get(id)));
+export const allMemos = () => tx('memos', 'readonly', s => req(s.getAll()));
 export const deleteMemo = id => tx('memos', 'readwrite', s => req(s.delete(id)));
 export const getAudio = key => tx('audio', 'readonly', s => req(s.get(key)));
 export const putAudio = rec => tx('audio', 'readwrite', s => req(s.put(rec)));
