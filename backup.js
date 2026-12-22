@@ -38,7 +38,7 @@ function mergeMarks(a = {}, b = {}) {
     const o = out[k];
     if (!o) { out[k] = m; continue; }
     const x = o.memo || '', y = m.memo || '';
-    out[k] = { ...o, hl: !!(o.hl || m.hl), memo: x.includes(y) ? x : y.includes(x) ? y : `${x}\n\n${y}`, voices: [...new Set([...(o.voices || []), ...(m.voices || [])])] };
+    out[k] = { ...o, hl: !!(o.hl || m.hl), color: o.hl ? o.color : m.color, memo: x.includes(y) ? x : y.includes(x) ? y : `${x}\n\n${y}`, voices: [...new Set([...(o.voices || []), ...(m.voices || [])])] };
   }
   return out;
 }

@@ -43,44 +43,69 @@
 <section id="reader" class="view" hidden>
   <header class="bar">
     <button id="backBtn" class="icon-btn" aria-label="목록으로">‹</button>
+    <button id="sideBtn" class="icon-btn small wide-only" aria-label="옆 칸 여닫기" title="옆 칸 여닫기">☰</button>
     <h1 id="docTitle" class="doc-head"></h1>
-    <button id="origBtn" class="icon-btn small" aria-label="원본 보기" title="원본 보기">원본</button>
+    <div id="viewSeg" class="seg wide-only" role="group" aria-label="보기 방식">
+      <button data-v="text">텍스트</button><button data-v="orig">원본</button><button data-v="both">나란히 보기</button>
+    </div>
+    <button id="origBtn" class="icon-btn small narrow-only" aria-label="원본 보기" title="원본 보기">원본</button>
     <button id="findBtn" class="icon-btn small" aria-label="본문 검색" title="본문 검색 (F)">검색</button>
-    <button id="tocBtn" class="icon-btn small" aria-label="목차" title="목차 (T)">목차</button>
-    <button id="notesBtn" class="icon-btn small" aria-label="노트" title="형광펜·메모 모아 보기">노트</button>
-    <button id="fontDown" class="icon-btn small" aria-label="글자 작게">가−</button>
-    <button id="fontUp" class="icon-btn small" aria-label="글자 크게">가+</button>
+    <button id="tocBtn" class="icon-btn small narrow-only" aria-label="목차" title="목차 (T)">목차</button>
+    <button id="notesBtn" class="icon-btn small narrow-only" aria-label="노트" title="형광펜·메모 모아 보기">노트</button>
     <button class="icon-btn settingsBtn" aria-label="설정">⚙</button>
   </header>
-  <main id="content"></main>
+  <aside id="side" class="side" hidden>
+    <div class="side-tabs" role="tablist">
+      <button data-tab="toc" role="tab">목차</button><button data-tab="lib" role="tab">서재</button><button data-tab="notes" role="tab">노트</button>
+    </div>
+    <div id="sideBody" class="side-body"></div>
+    <div id="sideNoteBtns" class="side-foot" hidden><button class="ghost small hl-play">형광펜만 듣기</button><button class="ghost small md-out">Markdown</button></div>
+    <div id="sideLibBtns" class="side-foot" hidden><button id="sideOpen" class="ghost small">파일 열기</button></div>
+  </aside>
+  <div id="center">
+    <div id="tools" class="tools">
+      <div class="colors" role="group" aria-label="지금 문장에 형광펜">
+        <button class="color" data-c="y" aria-label="노랑" title="노랑 (1)"></button><button class="color" data-c="g" aria-label="초록" title="초록 (2)"></button><button class="color" data-c="b" aria-label="파랑" title="파랑 (3)"></button><button class="color" data-c="p" aria-label="분홍" title="분홍 (4)"></button>
+      </div>
+      <input id="quickMemo" type="text" autocomplete="off" enterkeyhint="done" aria-label="지금 문장 메모" placeholder="지금 문장 메모">
+      <button id="fontDown" class="icon-btn small" aria-label="글자 작게">가−</button>
+      <span id="fontNo" class="pill"></span>
+      <button id="fontUp" class="icon-btn small" aria-label="글자 크게">가+</button>
+    </div>
+    <main id="content"></main>
+  </div>
+  <div id="split" class="split" role="separator" aria-orientation="vertical" aria-label="원본 너비" tabindex="0" title="끌어서 원본 너비 조절"></div>
+  <section id="origView" class="orig" hidden>
+    <header class="bar">
+      <button id="origClose" class="icon-btn" aria-label="원본 닫기">‹</button>
+      <h1 class="doc-head">원본 보기</h1>
+      <span id="origPdfBar" class="orig-tools">
+        <label class="check small"><input type="checkbox" id="origCrop" checked> 여백 자르기</label>
+        <button id="origPrev" class="icon-btn" aria-label="이전 쪽">◀</button>
+        <span id="origPageNo" class="pill"></span>
+        <button id="origNext" class="icon-btn" aria-label="다음 쪽">▶</button>
+      </span>
+    </header>
+    <div id="origPages" class="orig-pages"></div>
+  </section>
   <div id="jobBar" class="job-bar" hidden><span id="jobText"></span><span id="jobBtns"></span></div>
   <footer class="player">
+    <div class="seek-row"><input id="seek" type="range" min="0" max="0" value="0" aria-label="읽는 위치"><span id="posNo" class="pill"></span></div>
     <div class="status-row"><div id="status" class="status"></div><button id="hlOnlyBtn" class="timer-btn on" hidden>형광펜만 듣는 중 ✕</button><button id="repBtn" class="timer-btn" title="문장·문단 반복 (R)">반복</button><button id="citeBtn" class="timer-btn" title="지금 문장 인용 복사 (C)">인용</button><button id="timerBtn" class="timer-btn">타이머</button></div>
     <div id="bufInfo" class="status buf"></div>
     <div class="controls">
       <button id="hlBtn" class="tool" aria-label="지금 문장에 형광펜" title="형광펜 (H)"><span class="hl-swatch"></span>형광펜</button>
       <button id="rateBtn" class="rate">1×</button>
       <button id="prevBtn" class="icon-btn" aria-label="이전 문단">⏮</button>
+      <button id="prevSent" class="icon-btn wide-only" aria-label="이전 문장" title="이전 문장 (Shift+←)">‹</button>
       <button id="playBtn" class="play" aria-label="재생">▶</button>
+      <button id="nextSent" class="icon-btn wide-only" aria-label="다음 문장" title="다음 문장 (Shift+→)">›</button>
       <button id="nextBtn" class="icon-btn" aria-label="다음 문단">⏭</button>
       <button id="memoBtn" class="tool" aria-label="지금 문장에 메모" title="메모 (M)">✎ 메모</button>
     </div>
   </footer>
 </section>
 
-<section id="origView" class="orig" hidden>
-  <header class="bar">
-    <button id="origClose" class="icon-btn" aria-label="원본 닫기">‹</button>
-    <h1 class="doc-head">원본 보기</h1>
-    <span id="origPdfBar" class="orig-tools">
-      <label class="check small"><input type="checkbox" id="origCrop" checked> 여백 자르기</label>
-      <button id="origPrev" class="icon-btn" aria-label="이전 쪽">◀</button>
-      <span id="origPageNo" class="pill"></span>
-      <button id="origNext" class="icon-btn" aria-label="다음 쪽">▶</button>
-    </span>
-  </header>
-  <div id="origPages" class="orig-pages"></div>
-</section>
 
 <div id="updateBar" class="update-bar" hidden>새 버전이 있습니다. <button id="updateBtn" class="primary small">업데이트</button></div>
 
@@ -332,7 +357,7 @@
     <p class="hint">문장을 길게 누르거나 두 번 누르면 형광펜, 아래 ✎ 메모 버튼으로 메모를 남깁니다.</p>
     <p id="notesEmpty" class="hint">아직 형광펜이나 메모가 없습니다.</p>
     <ul id="notesList" class="notes-list"></ul>
-    <div class="sheet-foot"><button id="notesClose" class="ghost">닫기</button><button id="hlPlay" class="ghost">형광펜만 듣기</button><button id="mdBtn" class="primary">Markdown으로 내보내기</button></div>
+    <div class="sheet-foot"><button id="notesClose" class="ghost">닫기</button><button id="hlPlay" class="ghost hl-play">형광펜만 듣기</button><button id="mdBtn" class="primary md-out">Markdown으로 내보내기</button></div>
   </form>
 </dialog>
 
