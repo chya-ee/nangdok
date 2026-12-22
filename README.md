@@ -6,7 +6,7 @@
 > 글숨: https://daewonnoh.github.io/geulsum/
 
 - 파일: DOCX · HWPX · PDF(글자가 있는 PDF) · TXT, 붙여넣기
-- 건너뛰기: 괄호 인용, 한자·영어 병기, URL·DOI, 각주 번호, 숫자만 있는 줄, 각주·표(선택)
+- 건너뛰기: 수식, 용어 기호(가변자본 v), 괄호 인용, 한자·영어 병기, URL·DOI, 각주 번호, 숫자만 있는 줄, 각주·표(선택)
 - 음성: Supertonic 3(기기 안에서 합성, 오프라인), 예비로 기기 기본 음성
 - 한국어와 영어 구간을 나눠 각 언어로 읽기
 - 읽는 문장 강조, 문장을 누르면 그 자리부터 읽기, 재생 속도, 이어 듣기, 잠금 화면 조작
@@ -33,6 +33,7 @@
 | tts-worker.js | 모델 내려받기·보관·합성(별도 스레드) |
 | summarize.js | 문단 요약 |
 | backup.js | 백업 만들기·불러오기 |
+| mathskip.js | 수식·용어 기호 찾기 |
 | store.js | 문서·음성 보관(IndexedDB) |
 | sw.js, manifest.webmanifest, icons/ | 설치·오프라인 |
 

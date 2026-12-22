@@ -1,5 +1,7 @@
 // 낭독 — 논문을 소리 내어 읽어 주는 웹앱
 import { parseFile, parseText, getPdfjs, pdfOpts, loadScript, getZip, LIBS } from './parsers.js';
+import { docSymbols } from './mathskip.js';
+import { pdfLines } from './parsers.js';
 import { prepareBlock, chunkForSynth, DEFAULT_FILTERS, matterSkips, noteRefs, noteNumber, noteBody, compileDict, DEFAULT_DICT, looksLikeHeading } from './textproc.js';
 import { encodeWav } from './engine.js';
 import { ensureLame, encodeMp3, mp3Duration } from './mp3.js';
@@ -12,7 +14,7 @@ const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const parseXml = s => new DOMParser().parseFromString(s, 'application/xml');
 const ENGINE_VER = 'st3-v1';
-export const APP_VERSION = '0.9.0';
+export const APP_VERSION = '0.9.1';
 const VOICE_NAMES = { F1: '여성 1', F2: '여성 2', F3: '여성 3', F4: '여성 4', F5: '여성 5', M1: '남성 1', M2: '남성 2', M3: '남성 3', M4: '남성 4', M5: '남성 5' };
 const RATES = [0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.75, 2.0, 2.5, 3.0];
 
@@ -222,7 +224,7 @@ const textOf = sent => sent.parts.map(p => p.t).join('');
 
 function buildPlan() {
   const f = settings.filters;
-  const opts = { noteMarks: doc.kind === 'pdf', dict: compileDict(settings.dict) };
+  const opts = { noteMarks: doc.kind === 'pdf', dict: compileDict(settings.dict), symbols: f.symbol ? docSymbols(doc.blocks) : undefined };
   const mode = settings.noteMode;   // skip | inline | after | tap
   // 각주 모음: 번호 → 본문, 번호 없는 각주는 문단별로
   noteMap = new Map();
@@ -751,7 +753,7 @@ function highlight(i, s, force = false) {
   $$('.blk.now').forEach(e => e.classList.remove('now'));
   const b = document.querySelector(`.blk[data-i="${i}"]`);
   if (b) b.classList.add('now');
-  renderSeek(); markSideToc(); followOrig();
+  renderSeek(); markSideToc(); followOrig(); markOrig();
   const el = document.querySelector(`.sent[data-i="${i}"][data-s="${s}"]`);
   if (!el) return;
   el.classList.add('now');
@@ -1178,7 +1180,7 @@ async function openOriginal() {
       orig.pdf = pdf;
       orig.page = orig.follow = nowPage() ?? 0;
       await renderOrigPage();
-      if (isWide() && my === orig.n) { await ensureBreaks(d); if (my === orig.n) followOrig(); }
+      if (isWide() && my === orig.n) { await ensureBreaks(d); if (my === orig.n) { followOrig(); markOrig(); } }
     } else {
       $('#origPdfBar').hidden = true;
       await getZip();
@@ -1196,9 +1198,67 @@ function closeOriginal() {
   document.body.classList.remove('orig-open');
   $('#origPages').innerHTML = '';
   try { orig.task?.destroy(); } catch {}
-  orig.pdf = null; orig.task = null; orig.id = null;
+  orig.pdf = null; orig.task = null; orig.id = null; orig.geo = null;
 }
 const nowPage = () => plan[cur.block] ? sentPages(cur.block, cur.sent)?.[0] ?? null : null;
+// 쪽 하나의 글자를 띄어쓰기 없이 이어 붙이고, 글자마다 줄과 가로 위치를 적어 둔다
+function pageChars(lines) {
+  let flat = ''; const at = [];
+  lines.forEach((l, k) => {
+    const pos = /[A-Za-z]-$/.test(l.text) ? l.pos.slice(0, -1) : l.pos;   // 줄 끝 붙임표는 본문에서도 뺀다
+    for (const [ch, x0, x1] of pos) { flat += ch; at.push([k, x0, x1]); }
+  });
+  return { lines, flat, at };
+}
+const solidText = t => t.replace(/[\s\u00A0\u2002-\u200B]/g, '');
+// 지금 문장이 이 쪽에서 차지하는 글자 범위 [시작, 끝]
+function findOnPage(g, i, si) {
+  const it = plan[i], b = doc.blocks[it.src];
+  if (b.page == null || it.sentences[si]?.note) return null;
+  const full = solidText(b.text);
+  let a = it.sentences.slice(0, si).filter(s => !s.note).reduce((n, s) => n + solidLen(textOf(s)), 0);
+  let z = a + solidLen(textOf(it.sentences[si])), p0 = 0, p1 = full.length;
+  // 여러 쪽에 걸친 문단은 이 쪽에 실린 부분만
+  const cuts = [{ n: 0, page: b.page }, ...(b.breaks || [])], k = cuts.findIndex(c => c.page === g.page);
+  if (k < 0) return null;
+  if (doc.paged) { p0 = cuts[k].n; p1 = cuts[k + 1]?.n ?? full.length; }
+  a = Math.max(a, p0); z = Math.min(z, p1);
+  if (z <= a) return null;
+  const want = full.slice(a, z);
+  // 같은 문장이 한 쪽에 두 번 나올 수 있으므로 앞뒤 글자를 붙여 먼저 찾는다
+  for (const c of [24, 8, 0]) {
+    const pre = full.slice(Math.max(p0, a - c), a), at = g.flat.indexOf(pre + want + full.slice(z, Math.min(p1, z + c)));
+    if (at >= 0) return [at + pre.length, at + pre.length + want.length];
+  }
+  // 중간에 다른 글이 끼어 이어지지 않으면 앞머리만이라도
+  for (let n = Math.min(want.length, 40); n >= 10; n -= 10) { const at = g.flat.indexOf(want.slice(0, n)); if (at >= 0) return [at, at + n]; }
+  return null;
+}
+// 원본 위에 읽는 문장 표시
+function markOrig(jump = false) {
+  const g = orig.geo;
+  if (!g || !orig.pdf || orig.id !== doc?.id || !plan[cur.block]) return;
+  g.layer.replaceChildren();
+  const r = findOnPage(g, cur.block, cur.sent);
+  if (!r) return;
+  const rows = new Map();
+  for (let k = r[0]; k < r[1]; k++) {
+    const [ln, x0, x1] = g.at[k], o = rows.get(ln);
+    if (o) { o[0] = Math.min(o[0], x0); o[1] = Math.max(o[1], x1); } else rows.set(ln, [x0, x1]);
+  }
+  const W = g.box[2] - g.box[0], H = g.box[3] - g.box[1];
+  for (const [ln, [x0, x1]] of rows) {
+    const l = g.lines[ln];
+    const [ax, ay] = g.base.convertToViewportPoint(x0, l.y + l.h * 0.98), [bx, by] = g.base.convertToViewportPoint(x1, l.y - l.h * 0.26);
+    const d = document.createElement('div');
+    d.style.cssText = `left:${100 * (Math.min(ax, bx) - 1 - g.box[0]) / W}%;top:${100 * (Math.min(ay, by) - g.box[1]) / H}%;width:${100 * (Math.abs(bx - ax) + 2) / W}%;height:${100 * Math.abs(by - ay) / H}%`;
+    g.layer.append(d);
+  }
+  // 표시가 화면 밖이면 원본 칸만 움직인다
+  if (!jump && Date.now() - userScrollAt < 4000) return;
+  const holder = $('#origPages'), h = holder.getBoundingClientRect(), f = g.layer.firstChild.getBoundingClientRect(), e = g.layer.lastChild.getBoundingClientRect();
+  if (f.top < h.top + 10 || e.bottom > h.bottom - 10) holder.scrollTo({ top: holder.scrollTop + f.top - h.top - h.height * 0.3, behavior: jump ? 'auto' : 'smooth' });
+}
 // 나란히 보기: 읽는 문장이 다른 쪽으로 넘어갔을 때만 따라간다(손으로 넘겨 본 쪽은 그대로 둔다)
 function followOrig() {
   if (!isWide() || !orig.pdf || orig.id !== doc?.id) return;
@@ -1223,8 +1283,8 @@ async function drawOrigPage(my) {
     const base = page.getViewport({ scale: 1 });
     // 여백 자르기: 글자가 있는 영역만
     let box = [0, 0, base.width, base.height];
+    const tc = await page.getTextContent();
     if (orig.crop) {
-      const tc = await page.getTextContent();
       const xs = [], ys = [];
       for (const it of tc.items) {
         if (!it.str.trim()) continue;
@@ -1251,8 +1311,14 @@ async function drawOrigPage(my) {
     c.getContext('2d').drawImage(full, sx, sy, c.width, c.height, 0, 0, c.width, c.height);
     c.style.width = (c.width / dpr) + 'px';
     if (my !== orig.n) return;
-    holder.innerHTML = ''; holder.appendChild(c);
+    const sheet = document.createElement('div'); sheet.className = 'orig-sheet';
+    const layer = document.createElement('div'); layer.className = 'orig-marks';
+    c.style.width = ''; sheet.style.width = (c.width / dpr) + 'px';
+    sheet.append(c, layer);
+    holder.replaceChildren(sheet);
     holder.scrollTop = 0;
+    orig.geo = { page: n, base, box, layer, ...pageChars(pdfLines(tc.items, true)) };
+    markOrig(true);
   }
 }
 
@@ -1307,7 +1373,7 @@ function setRep(unit, times) {
 /* ---------- 인용 복사 ---------- */
 let citeAt = null;   // { text, from, to, spans } — 창을 연 순간의 문장(재생이 넘어가도 그대로)
 function quoteText(s) {
-  return s.parts.filter(p => !(p.skip && /^\s*[⁽(]?[⁰¹²³⁴⁵⁶⁷⁸⁹\d*]{1,3}[⁾)]?\s*$/.test(p.t))).map(p => p.t).join('').replace(/\s+/g, ' ').trim();
+  return s.parts.filter(p => !(p.skip && /^\s*[⁽(]?[⁰¹²³⁴⁵⁶⁷⁸⁹\d*]{1,3}[⁾)]?\s*$/.test(p.t))).map(p => p.t).join('').replace(/\u2063/g, '').replace(/\s+/g, ' ').trim();
 }
 const solidLen = t => t.replace(/\s/g, '').length;
 // 문장이 실린 PDF 쪽(0부터): [시작, 끝]

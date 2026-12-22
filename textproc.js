@@ -1,10 +1,14 @@
 // 낭독용 텍스트 처리: 괄호 인용·병기 생략, 문장 나누기, 한영 구분
 
+import { mathRanges, symbolRanges, mendAround } from './mathskip.js';
+
 export const DEFAULT_FILTERS = {
   citation: true,   // (이승철, 2026: 14), (Barad, 2007: 12)
   dash: false,      // 대시 사이 삽입구 — 이런 부분 —
   hanja: true,      // 자유주의(自由主義)
   gloss: true,      // 수행성(performativity)
+  math: true,       // 수식 C = c + v, M-C-M′
+  symbol: true,     // 용어 기호 가변자본 v
   url: true,        // URL, DOI
   noteMarks: true,  // 본문에 붙은 각주 번호 (PDF)
   numeric: true,    // 숫자·기호가 대부분인 줄(표 행, 수식)
@@ -80,6 +84,21 @@ function isGloss(inner, prevChar, f) {
 
 // 문장 하나를 [{t, skip}] 조각으로 나눈다. skip 조각은 화면에는 흐리게, 소리로는 읽지 않음.
 export function markSkips(text, f, opts = {}) {
+  const cut = f.math ? mathRanges(text) : [];
+  if (f.symbol) for (const r of symbolRanges(text, opts.symbols)) if (!cut.some(c => r.s < c.e && r.e > c.s)) cut.push(r);
+  if (!cut.length) return markRest(text, f, opts);
+  cut.sort((a, b) => a.s - b.s);
+  const out = [];
+  let at = 0;
+  for (const r of cut) {
+    if (r.s > at) out.push(...markRest(text.slice(at, r.s), f, opts));
+    out.push({ t: text.slice(r.s, r.e), skip: true, kind: r.kind });
+    at = r.e;
+  }
+  if (at < text.length) out.push(...markRest(text.slice(at), f, opts));
+  return out;
+}
+function markRest(text, f, opts) {
   const out = [];
   let i = 0, buf = '';
   const push = (t, skip) => {
@@ -234,7 +253,15 @@ export function prepareBlock(block, f, opts = {}) {
   return sentences.map(s => {
     const parts = markSkips(s, f, opts);
     // 대시 삽입구를 뺀 자리는 띄어 읽는다
-    let speak = parts.map(p => !p.skip ? p.t : /^\s*(—|―|–|--|-\s)/.test(p.t) ? ' ' : '').join('');
+    let speak = '', gone = null;
+    for (const p of parts) {
+      if (p.kind) { gone = p.kind; continue; }   // 수식·기호: 다음 조각의 조사를 앞말에 맞춘다
+      if (p.skip) { if (/^\s*(—|―|–|--|-\s)/.test(p.t)) speak += ' '; continue; }
+      let t = p.t;
+      if (gone) { [speak, t] = mendAround(speak, t, gone); gone = null; }
+      speak += t;
+    }
+    speak = speak.replace(/\u2063/g, '');
     speak = speak.replace(/\s+([,.;:!?])/g, '$1').replace(/\s{2,}/g, ' ').trim();
     if (f.numeric && isNumericLine(speak)) return { parts: [{ t: s, skip: true }], runs: [] };
     if (!/[가-힣A-Za-z0-9]/.test(speak)) return { parts: parts.map(p => ({ t: p.t, skip: true })), runs: [] };

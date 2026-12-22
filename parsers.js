@@ -82,6 +82,8 @@ function runText(node, found, ctr) {
   for (const c of kids(node)) {
     const n = ln(c);
     if (n === 't') s += c.textContent;
+    else if (n === 'oMath') s += '\u2063' + runText(c, null) + '\u2063';   // 수식 개체: 낭독에서 통째로 뺄 수 있게 표시
+    else if (n === 'num' && ln(node) === 'f') s += runText(c, null) + '/';    // 분수
     else if (n === 'tab' || n === 'br' || n === 'cr') s += ' ';
     else if (n === 'footnoteReference' || n === 'endnoteReference') {
       if (found && ctr) { ctr.n++; s += sup(ctr.n); found.push([n === 'footnoteReference' ? 'foot' : 'end', c.getAttribute('w:id'), ctr.n]); }
@@ -186,7 +188,7 @@ export async function parsePdf(buf) {
 }
 
 // pdf.js가 주는 그리기 순서(대개 읽는 순서)를 그대로 따르며 줄을 만든다.
-export function pdfLines(items) {
+export function pdfLines(items, withPos = false) {
   const its = items.map(it => ({
     s: it.str || '', x: it.transform[4], y: it.transform[5],
     h: Math.abs(it.transform[3]) || it.height || 10, w: it.width || 0, eol: !!it.hasEOL,
@@ -236,9 +238,23 @@ export function pdfLines(items) {
       s += it.s; prevEnd = it.x + it.w; pendingSpace = false;
     }
     L.text = s.replace(/\s+/g, ' ').trim();
+    if (withPos) L.pos = charPos(L.items);
     L.items = null;
   }
   return lines.filter(L => L.text);
+}
+
+// 띄어쓰기를 뺀 글자마다 [글자, 왼쪽 x, 오른쪽 x]. 조각 안의 위치는 글자 폭을 어림해 나눈다
+function charPos(items) {
+  const out = [];
+  for (const it of items) {
+    if (it.space || !it.s) continue;
+    const cs = [...it.s], w = cs.map(c => /[가-힣\u3400-\u9FFF]/.test(c) ? 1 : /\s/.test(c) ? 0.4 : /[.,;:'’‘·|!()\[\]il1]/.test(c) ? 0.38 : /[A-Z]/.test(c) ? 0.7 : 0.55);
+    const k = it.w / w.reduce((a, b) => a + b, 0);
+    let x = it.x;
+    cs.forEach((c, j) => { if (!/[\s\u00A0\u2002-\u200B]/.test(c)) for (const u of c.split('')) out.push([u, x, x + w[j] * k]); x += w[j] * k; });
+  }
+  return out;
 }
 
 function median(a) { const b = [...a].sort((x, y) => x - y); return b.length ? b[Math.floor(b.length / 2)] : 10; }

@@ -216,3 +216,7 @@ body.wide .job-bar { bottom: 150px; }
 .side-body .toc-list li.now { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .side-foot { display: flex; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--line); }
 .side-foot button { flex: 1; }
+.orig-sheet { position: relative; max-width: 100%; box-shadow: 0 2px 12px #0002; }
+.orig-pages .orig-sheet canvas { display: block; width: 100%; box-shadow: none; }
+.orig-marks { position: absolute; inset: 0; pointer-events: none; }
+.orig-marks div { position: absolute; background: #ffd84a88; border-radius: 3px; mix-blend-mode: multiply; }
