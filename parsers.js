@@ -252,6 +252,7 @@ function mode(vals, tol) {
 }
 const ENDS = /[.?!다…]["”’)\]」』]?[⁰¹²³⁴⁵⁶⁷⁸⁹⁾]*$/;
 
+const solid = t => t.replace(/[\s\u00A0\u2002-\u200B]/g, '').length;
 export function pdfBlocks(pages) {
   const body = median(pages.flatMap(p => p.lines.map(l => l.h)));
   // 머리말·꼬리말: 여러 쪽에 반복되는 짧은 줄(쪽 번호만 다른 것 포함), 쪽 번호만 있는 줄
@@ -338,7 +339,11 @@ export function pdfBlocks(pages) {
       }
       if (!newPara && !prev && cur) newPara = ended && l.x0 - left > body * 0.6;   // 새 쪽 첫 줄
       if (newPara) { flush(); cur = { type, text: l.text, notes: [], page: pi }; }
-      else cur.text = join(cur.text, l.text);
+      else {
+        cur.text = join(cur.text, l.text);
+        // 문단 중간에 쪽이 바뀐 자리(띄어쓰기를 뺀 글자 수). 인용할 때 문장이 실린 쪽을 찾는 데 쓴다
+        if (pi !== (cur.breaks?.at(-1)?.page ?? cur.page)) (cur.breaks ||= []).push({ n: solid(cur.text) - solid(l.text), page: pi });
+      }
       prev = l;
     }
     flushNote();

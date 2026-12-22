@@ -12,7 +12,7 @@ const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const parseXml = s => new DOMParser().parseFromString(s, 'application/xml');
 const ENGINE_VER = 'st3-v1';
-export const APP_VERSION = '0.7.0';
+export const APP_VERSION = '0.8.0';
 const VOICE_NAMES = { F1: '여성 1', F2: '여성 2', F3: '여성 3', F4: '여성 4', F5: '여성 5', M1: '남성 1', M2: '남성 2', M3: '남성 3', M4: '남성 4', M5: '남성 5' };
 const RATES = [0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.75, 2.0, 2.5, 3.0];
 
@@ -194,6 +194,7 @@ async function addFile(file) {
     if (!parsed.blocks.length) throw new Error(parsed.kind === 'pdf'
       ? '글자를 찾지 못했습니다. 스캔한 PDF는 아직 지원하지 않습니다.' : '본문을 찾지 못했습니다.');
     const doc = { id: Date.now().toString(36), ...parsed, added: Date.now(), pos: { block: 0, sent: 0 }, marks: {} };
+    if (parsed.kind === 'pdf') doc.paged = true;
     if (parsed.kind === 'pdf' || parsed.kind === 'docx') doc.file = file;   // 원본 보기용
     await store.putDoc(doc);
     toast('');
@@ -400,6 +401,7 @@ async function openDoc(id) {
   store.putDoc(doc);
   cur = { block: doc.pos?.block || 0, sent: doc.pos?.sent || 0 };
   hlOnly = null; renderHlOnly();
+  rep = null; renderRep();
   buildPlan();
   // 각주 설정이 다른 기기에서 옮겨 온 위치는 원문 문단 번호로 다시 찾는다
   if (doc.pos?.src != null && plan[cur.block]?.src !== doc.pos.src) {
@@ -496,12 +498,12 @@ function dropPrepared() {
 }
 // 다음 문장을 쉬고 있는 플레이어에 넣어 둔다
 async function prepareNext(my) {
-  const n = nextUnit(cur.block, cur.sent + 1);
+  const n = following();
   if (!n || !useSupertonic()) return;
   let rec;
   try { rec = await unitAudio(...n); } catch { return; }
   if (my !== token || !playing) return;
-  const now = nextUnit(cur.block, cur.sent + 1);
+  const now = following();
   if (!now || now[0] !== n[0] || now[1] !== n[1]) return;
   dropPrepared();
   const el = players[0] === audio ? players[1] : players[0];
@@ -523,6 +525,19 @@ function nextUnit(i, si, all = !hlOnly) {
   }
   return null;
 }
+// 지금 문장이 끝난 뒤 읽을 문장. 반복 중이면 처음으로 돌아간다. commit이면 남은 횟수도 줄인다
+function following(commit = false) {
+  const n = nextUnit(cur.block, cur.sent + 1);
+  if (!rep) return n;
+  const inside = rep.unit === 'para' && n && n[0] === rep.block;
+  if (inside) return n;
+  if (rep.done + 1 < rep.times) {
+    if (commit) { rep.done++; renderRep(); }
+    return rep.unit === 'para' ? nextUnit(rep.block, 0) : [cur.block, cur.sent];
+  }
+  if (commit) { rep = null; renderRep(); }
+  return n;
+}
 function* upcoming(i, si, n) {
   let u = nextUnit(i, si + 1);
   while (u && n-- > 0) { yield u; u = nextUnit(u[0], u[1] + 1); }
@@ -536,6 +551,7 @@ async function play(fromBlock = cur.block, fromSent = cur.sent) {
   if (!u) { stop(); if (hlOnly) { endHlOnly(); toast('형광펜 문장을 모두 들었습니다. 원래 읽던 곳으로 돌아왔습니다.', 4000); } else toast('끝까지 읽었습니다.'); return; }
   const [i, si] = u;
   cur = { block: i, sent: si };
+  if (rep && (i !== rep.block || (rep.unit === 'sent' && si !== rep.sent))) { rep = null; renderRep(); }   // 다른 곳으로 옮기면 반복을 끝낸다
   highlight(i, si);
   savePos();
   if (settings.engine === 'supertonic' && ['idle', 'loading', 'none'].includes(model.state)) {
@@ -587,7 +603,7 @@ let warnedDevice = false, engineRetried = false;
 const onActive = (type, fn) => players.forEach(el => el.addEventListener(type, e => { if (e.target === audio) fn(e); }));
 onActive('ended', () => {
   if (!playing || audio.src.startsWith('data:')) return;
-  const n = nextUnit(cur.block, cur.sent + 1);
+  const n = following(true);
   if (timerDue(n)) return;
   // 미리 넣어 둔 다음 문장이 있으면 바로 이어 재생(기다림 없음)
   if (n && prepared && prepared.token === token && prepared.unit[0] === n[0] && prepared.unit[1] === n[1]) {
@@ -603,7 +619,7 @@ onActive('ended', () => {
     prepareNext(token);
     return;
   }
-  play(cur.block, cur.sent + 1);
+  if (n) play(...n); else play(cur.block, cur.sent + 1);
 });
 onActive('playing', () => { if (!audio.src.startsWith('data:')) setStatus(''); });
 // 전화·다른 앱 소리 등으로 시스템이 멈춘 경우: 재생 상태를 맞추고 알림
@@ -688,10 +704,10 @@ function speakWithDevice(i, si, my) {
   const sents = plan[i].sentences;
   const step = s => {
     if (my !== token) return;
-    if (hlOnly && s > si) {
-      const n = nextUnit(i, s);
-      if (!n || n[0] !== i) { if (!timerDue(n)) play(...(n || [i, s])); return; }
-      s = n[1];
+    if ((hlOnly || rep) && s > si) {
+      const n = following(true);
+      if (!timerDue(n)) play(...(n || [i, s]));
+      return;
     }
     while (s < sents.length && !sents[s].runs.length) s++;
     if (s >= sents.length) {
@@ -1213,6 +1229,100 @@ async function exportMp3() {
   showJob(`MP3 준비 완료 (${mb}MB)`, [['저장하기', () => saveFile(blob, name), 'primary small'], ['닫기', () => showJob('')]]);
 }
 
+/* ---------- 문장·문단 반복 ---------- */
+let rep = null;   // { unit: 'sent'|'para', times, done, block, sent }
+function renderRep() {
+  const b = $('#repBtn');
+  b.classList.toggle('on', !!rep);
+  b.textContent = rep ? `↻ ${rep.unit === 'para' ? '문단' : '문장'} ${rep.done + 1}/${rep.times === Infinity ? '∞' : rep.times}` : '반복';
+}
+function openRep() {
+  $$('#repGrid button').forEach(b => b.classList.toggle('on', !!rep && b.dataset.p === `${rep.unit}:${rep.times === Infinity ? 0 : rep.times}`));
+  $('#repOff').hidden = !rep;
+  $('#repDlg').showModal();
+}
+function setRep(unit, times) {
+  $('#repDlg').close();
+  const u = nextUnit(cur.block, cur.sent);
+  if (!unit || !u) { rep = null; renderRep(); if (playing) prepareNext(token); return; }
+  rep = { unit, times: times || Infinity, done: 0, block: u[0], sent: u[1] };
+  renderRep();
+  if (playing) prepareNext(token);
+  else {
+    unlockAudio();
+    const from = unit === 'para' ? nextUnit(u[0], 0) : u;   // 멈춰 있었으면 문단 처음부터
+    play(...from);
+  }
+}
+
+/* ---------- 인용 복사 ---------- */
+let citeAt = null;   // { text, from, to, spans } — 창을 연 순간의 문장(재생이 넘어가도 그대로)
+function quoteText(s) {
+  return s.parts.filter(p => !(p.skip && /^\s*[⁽(]?[⁰¹²³⁴⁵⁶⁷⁸⁹\d*]{1,3}[⁾)]?\s*$/.test(p.t))).map(p => p.t).join('').replace(/\s+/g, ' ').trim();
+}
+const solidLen = t => t.replace(/\s/g, '').length;
+// 문장이 실린 PDF 쪽(0부터): [시작, 끝]
+function sentPages(i, si) {
+  const it = plan[i], b = doc.blocks[it.src];
+  if (b.page == null) return null;
+  const before = it.sentences.slice(0, si).filter(s => !s.note).reduce((a, s) => a + solidLen(textOf(s)), 0);
+  const end = before + solidLen(textOf(it.sentences[si]));
+  let from = b.page, to = b.page;
+  for (const k of b.breaks || []) { if (k.n <= before) from = k.page; if (k.n < end) to = k.page; }
+  return [from, to];
+}
+// 예전에 연 PDF에는 쪽이 바뀐 자리가 없으므로 원본에서 한 번 다시 읽는다
+async function ensureBreaks() {
+  if (doc.kind !== 'pdf' || doc.paged || !doc.file) return;
+  const d = doc;
+  try {
+    const p = await parseFile(d.file, parseXml);
+    if (p.blocks.length === d.blocks.length && p.blocks.every((b, k) => b.text === d.blocks[k].text)) {
+      p.blocks.forEach((b, k) => { if (b.breaks) d.blocks[k].breaks = b.breaks; });
+      d.paged = true;
+      await store.putDoc(d);
+    }
+  } catch (e) { console.error(e); }
+}
+async function openCite() {
+  const { block: i, sent: si } = cur, d = doc, s = plan[i]?.sentences[si];
+  if (!s || s.note) { toast('본문 문장을 고른 뒤 눌러 주세요.'); return; }
+  if (d.kind === 'pdf' && !d.paged && d.file) { toast('쪽수를 확인하는 중…', 0); await ensureBreaks(); toast(''); if (doc !== d || $('#reader').hidden) return; }
+  const pg = d.kind === 'pdf' ? sentPages(i, si) : null, c = d.cite || {};
+  citeAt = { text: quoteText(s), pg };
+  $('#ciAuthor').value = c.author || ''; $('#ciYear').value = c.year || '';
+  $('#ciPage').value = pg ? (c.off != null ? pg[0] + c.off : '') : '';
+  $('#ciPageHint').textContent = pg
+    ? `이 문장은 PDF ${pg[0] + 1}쪽${pg[1] > pg[0] ? `에서 ${pg[1] + 1}쪽에 걸쳐` : '에'} 있습니다. 지면에 인쇄된 ${pg[1] > pg[0] ? '시작 ' : ''}쪽수를 한 번 넣으면 이 문서의 다른 문장은 자동으로 계산합니다.` + (d.paged ? '' : ' 문단이 두 쪽에 걸치면 쪽수가 하나 어긋날 수 있으니 확인해 주세요.')
+    : '이 파일에는 쪽 정보가 없어 직접 넣어야 합니다.';
+  renderCite();
+  $('#citeDlg').showModal();
+}
+function citeString() {
+  const author = $('#ciAuthor').value.trim(), year = $('#ciYear').value.trim();
+  let page = $('#ciPage').value.trim();
+  if (citeAt.pg && citeAt.pg[1] > citeAt.pg[0] && /^\d+$/.test(page)) page += '-' + (+page + citeAt.pg[1] - citeAt.pg[0]);
+  const src = [author, year].filter(Boolean).join(', ') + (page ? (author || year ? ': ' : '') + page : '');
+  // 겹따옴표 안의 겹따옴표는 홑따옴표로
+  const t = citeAt.text.replace(/“([^”]*)”/g, '‘$1’').replace(/"([^"]*)"/g, '‘$1’');
+  return src ? `“${t.replace(/\.$/, '')}”(${src}).` : `“${t}”`;
+}
+function renderCite() { $('#ciPreview').textContent = citeString(); }
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); return true; } catch {}
+  const a = document.createElement('textarea'); a.value = t; $('#citeDlg').appendChild(a); a.select();
+  const ok = document.execCommand('copy'); a.remove(); return ok;
+}
+async function copyCite() {
+  const page = $('#ciPage').value.trim(), c = { ...(doc.cite || {}), author: $('#ciAuthor').value.trim(), year: $('#ciYear').value.trim() };
+  if (citeAt.pg) { if (/^\d+$/.test(page)) c.off = +page - citeAt.pg[0]; else if (!page) delete c.off; }
+  doc.cite = c;
+  const ok = await copyText(citeString());
+  store.putDoc(doc);
+  if (ok) { $('#citeDlg').close(); toast('인용문을 복사했습니다.', 2000); }
+  else $('#ciPageHint').textContent = '복사하지 못했습니다. 위 글을 길게 눌러 직접 복사해 주세요.';
+}
+
 /* ---------- 형광펜만 이어 듣기 ---------- */
 let hlOnly = null;   // 듣는 중이면 { back: 원래 읽던 위치 }
 function isMarked(i, si) { const k = markKey(i, si); return !!(k && doc.marks?.[k]?.hl); }
@@ -1545,6 +1655,20 @@ function wire() {
   }
   $('#rateBtn').onclick = () => { $$('#rateGrid button').forEach(b => b.classList.toggle('on', +b.dataset.r === settings.rate)); $('#rateDlg').showModal(); };
   $('#rateClose').onclick = e => { e.preventDefault(); $('#rateDlg').close(); };
+  for (const unit of ['sent', 'para']) for (const n of [2, 3, 5, 0]) {
+    const b = document.createElement('button');
+    b.className = 'ghost'; b.dataset.p = `${unit}:${n}`; b.textContent = n ? `${n}번` : '계속';
+    b.setAttribute('aria-label', `${unit === 'sent' ? '이 문장' : '이 문단'} ${b.textContent}`);
+    b.onclick = e => { e.preventDefault(); setRep(unit, n); };
+    $(unit === 'sent' ? '#repSent' : '#repPara').appendChild(b);
+  }
+  $('#repBtn').onclick = () => openRep();
+  $('#repOff').onclick = e => { e.preventDefault(); setRep(null); };
+  $('#repClose').onclick = e => { e.preventDefault(); $('#repDlg').close(); };
+  $('#citeBtn').onclick = () => openCite();
+  ['#ciAuthor', '#ciYear', '#ciPage'].forEach(q => $(q).addEventListener('input', renderCite));
+  $('#citeDlg form').addEventListener('submit', e => { e.preventDefault(); copyCite(); });
+  $('#ciClose').onclick = () => $('#citeDlg').close();
   $('#findBtn').onclick = () => openFind();
   $('#findText').addEventListener('input', runSearch);
   $('#findDlg form').addEventListener('submit', e => { e.preventDefault(); $('#findText').blur(); });
@@ -1623,6 +1747,9 @@ function wire() {
     else if (e.key === 'h' || e.key === 'ㅗ') toggleHighlight();
     else if (e.key === 'm' || e.key === 'ㅡ') openMemo();
     else if (e.key === 't' || e.key === 'ㅅ') openToc();
+    else if (e.ctrlKey || e.metaKey) return;
+    else if (e.key === 'r' || e.key === 'ㄱ') openRep();
+    else if (e.key === 'c' || e.key === 'ㅊ') { e.preventDefault(); openCite(); }
     else if ((e.key === 'f' || e.key === 'ㄹ') && !e.ctrlKey && !e.metaKey) { e.preventDefault(); openFind(); }
   });
   if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = () => {};

@@ -68,7 +68,7 @@ export async function readBackup(file) {
     if (same) {
       const newer = lastUsed(d) > lastUsed(same) ? d : same;
       const out = { ...same, pos: newer.pos, posAt: newer.posAt, opened: Math.max(d.opened || 0, same.opened || 0),
-        marks: mergeMarks(same.marks, d.marks), sums: { ...(d.sums || {}), ...(same.sums || {}) } };
+        marks: mergeMarks(same.marks, d.marks), cite: same.cite || d.cite, sums: { ...(d.sums || {}), ...(same.sums || {}) } };
       if (!out.file && orig) out.file = orig;
       await store.putDoc(out);
       idMap.set(d.id, same.id); merged++;

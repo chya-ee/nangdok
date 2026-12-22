@@ -157,3 +157,13 @@ body.orig-open .player { display: none; }
 .rate-grid .on { background: var(--accent); color: var(--accent-fg); }
 button:disabled { opacity: .45; cursor: default; }
 @media (max-width: 480px) { #notesDlg .sheet-foot { flex-wrap: wrap; } #reader .bar { gap: 2px; } }
+.rate-grid.four { grid-template-columns: repeat(4, 1fr); }
+.rate-grid.four button { padding: 12px 4px; }
+.grid-head { margin: 4px 0 -4px; font-size: 14px; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.two input { min-width: 0; width: 100%; }
+#citeDlg input { font-size: 16px; }
+#ciPreview { user-select: text; -webkit-user-select: text; }
+.timer-btn { white-space: nowrap; padding: 4px 10px; }
+.status-row { flex-wrap: wrap; }
+.status-row .status:empty { display: none; }

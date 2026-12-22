@@ -55,7 +55,7 @@
   <main id="content"></main>
   <div id="jobBar" class="job-bar" hidden><span id="jobText"></span><span id="jobBtns"></span></div>
   <footer class="player">
-    <div class="status-row"><div id="status" class="status"></div><button id="hlOnlyBtn" class="timer-btn on" hidden>형광펜만 듣는 중 ✕</button><button id="timerBtn" class="timer-btn">타이머</button></div>
+    <div class="status-row"><div id="status" class="status"></div><button id="hlOnlyBtn" class="timer-btn on" hidden>형광펜만 듣는 중 ✕</button><button id="repBtn" class="timer-btn" title="문장·문단 반복 (R)">반복</button><button id="citeBtn" class="timer-btn" title="지금 문장 인용 복사 (C)">인용</button><button id="timerBtn" class="timer-btn">타이머</button></div>
     <div id="bufInfo" class="status buf"></div>
     <div class="controls">
       <button id="hlBtn" class="tool" aria-label="지금 문장에 형광펜" title="형광펜 (H)"><span class="hl-swatch"></span>형광펜</button>
@@ -206,6 +206,32 @@
     <p id="findCount" class="hint" aria-live="polite"></p>
     <ul id="findList" class="find-list"></ul>
     <div class="sheet-foot"><button id="findClose" type="button" class="primary">닫기</button></div>
+  </form>
+</dialog>
+
+<dialog id="repDlg">
+  <form method="dialog" class="sheet" id="repGrid">
+    <h2>반복</h2>
+    <p class="hint">정한 횟수만큼 읽은 뒤 다음으로 넘어갑니다.</p>
+    <h3 class="grid-head">이 문장</h3>
+    <div id="repSent" class="rate-grid four"></div>
+    <h3 class="grid-head">이 문단</h3>
+    <div id="repPara" class="rate-grid four"></div>
+    <div class="sheet-foot"><button id="repOff" class="ghost danger">반복 끄기</button><button id="repClose" class="primary">닫기</button></div>
+  </form>
+</dialog>
+
+<dialog id="citeDlg">
+  <form method="dialog" class="sheet">
+    <h2>인용 복사</h2>
+    <p id="ciPreview" class="memo-sent"></p>
+    <label>저자 <input id="ciAuthor" type="text" autocomplete="off" placeholder="예: 이승철"></label>
+    <div class="two">
+      <label>연도 <input id="ciYear" type="text" inputmode="numeric" autocomplete="off" placeholder="예: 2026"></label>
+      <label>쪽 <input id="ciPage" type="text" autocomplete="off" placeholder="예: 14"></label>
+    </div>
+    <p id="ciPageHint" class="hint"></p>
+    <div class="sheet-foot"><button id="ciClose" type="button" class="ghost">닫기</button><button id="ciCopy" class="primary">복사</button></div>
   </form>
 </dialog>
 
