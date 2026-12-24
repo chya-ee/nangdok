@@ -121,11 +121,13 @@
       <legend>음성</legend>
       <label>엔진
         <select id="setEngine">
-          <option value="supertonic">Supertonic 3 (고음질, 오프라인)</option>
+          <option value="supertonic">수퍼토닉 3 (고음질, 영어 가능)</option>
+          <option value="pulip">풀잎TTS (빠름, 한국어 전용)</option>
           <option value="device">기기 기본 음성</option>
         </select>
       </label>
       <label>목소리 <select id="setVoice"></select></label>
+      <p id="pulipHint" class="hint" hidden>한두 낱말짜리 영어는 한글 발음으로 읽고, 세 낱말 이상 이어지는 영어는 건너뜁니다. 본문에서 점선 밑줄이 있는 영어를 누르면 발음을 고칠 수 있습니다.</p>
       <label>음질 단계 <span id="stepsVal"></span>
         <input id="setSteps" type="range" min="4" max="12" step="1">
         <small>5 = 빠름(8보다 약 1.6배 빠름), 8 = 기본. 높을수록 자연스럽지만 오래 걸립니다.</small>
@@ -155,7 +157,7 @@
       <button id="previewBtn" class="ghost">미리듣기</button>
     </fieldset>
 
-    <fieldset>
+    <fieldset id="modelFs">
       <legend>음성 모델</legend>
       <p>상태: <span id="modelStatus"></span></p>
       <progress id="modelBar" max="1" hidden></progress>
@@ -219,7 +221,7 @@
       <button id="logBtn" class="ghost">업데이트 기록</button>
       <button id="diagBtn" class="ghost">진단 기록</button>
       <p class="hint">만든이: 이차연</p>
-      <p class="hint">아이디어 출처: naisdw 님의 <a href="https://daewonnoh.github.io/geulsum/" target="_blank" rel="noopener">「글숨(Geulsum)」</a> · 음성 모델: Supertonic 3 (Supertone, OpenRAIL-M)</p>
+      <p class="hint">아이디어 출처: naisdw 님의 <a href="https://daewonnoh.github.io/geulsum/" target="_blank" rel="noopener">「글숨(Geulsum)」</a> · 음성 모델: Supertonic 3 (Supertone, OpenRAIL-M), <a href="https://github.com/heavyrain39/PulipTTS" target="_blank" rel="noopener">풀잎TTS</a> (heavyrain39, Apache-2.0) · 영어 발음 사전: CMUdict (Carnegie Mellon University)</p>
     </fieldset>
 
     <div class="sheet-foot"><button id="setClose" class="primary">닫기</button></div>
@@ -314,6 +316,16 @@
     <div id="dictRows" class="dict-rows"></div>
     <button id="dictAdd" class="ghost">+ 항목 추가</button>
     <div class="sheet-foot"><button id="dictCancel" class="ghost">취소</button><button id="dictSave" class="primary">저장</button></div>
+  </form>
+</dialog>
+
+<dialog id="wordDlg">
+  <form method="dialog" class="sheet">
+    <h2 id="wdWord"></h2>
+    <p id="wdFrom" class="hint"></p>
+    <label>읽을 소리 <input id="wdKo" type="text" autocomplete="off"></label>
+    <div class="row"><button id="wdTry" type="button" class="ghost">들어 보기</button><button id="wdPlay" type="button" class="ghost">이 문장부터 읽기</button><button id="wdReset" type="button" class="ghost" hidden>원래대로</button></div>
+    <div class="sheet-foot"><button id="wdClose" type="button" class="ghost">닫기</button><button class="primary">저장</button></div>
   </form>
 </dialog>
 

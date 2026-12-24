@@ -1,5 +1,6 @@
 // 낭독용 텍스트 처리: 괄호 인용·병기 생략, 문장 나누기, 한영 구분
 
+import { englishRuns, toKorean } from './english.js';
 import { mathRanges, symbolRanges, mendAround } from './mathskip.js';
 
 export const DEFAULT_FILTERS = {
@@ -86,6 +87,15 @@ function isGloss(inner, prevChar, f) {
 export function markSkips(text, f, opts = {}) {
   const cut = f.math ? mathRanges(text) : [];
   if (f.symbol) for (const r of symbolRanges(text, opts.symbols)) if (!cut.some(c => r.s < c.e && r.e > c.s)) cut.push(r);
+  // 풀잎: 세 낱말 이상 이어지는 영어는 읽지 않는다
+  if (opts.eng) {
+    const url = [...text.matchAll(/(https?:\/\/\S+|www\.\S+|doi:\s?\S+)/gi)].map(m => ({ s: m.index, e: m.index + m[0].length }));
+    for (const r of englishRuns(text, opts.dict ? t => applyDict(t, opts.dict) : undefined)) {
+      if (f.url && url.some(u => r.s < u.e && r.e > u.s)) continue;
+      for (let k = cut.length - 1; k >= 0; k--) if (cut[k].s < r.e && cut[k].e > r.s) { r.s = Math.min(r.s, cut[k].s); r.e = Math.max(r.e, cut[k].e); cut.splice(k, 1); }
+      cut.push(r);
+    }
+  }
   if (!cut.length) return markRest(text, f, opts);
   cut.sort((a, b) => a.s - b.s);
   const out = [];
@@ -266,6 +276,10 @@ export function prepareBlock(block, f, opts = {}) {
     if (f.numeric && isNumericLine(speak)) return { parts: [{ t: s, skip: true }], runs: [] };
     if (!/[가-힣A-Za-z0-9]/.test(speak)) return { parts: parts.map(p => ({ t: p.t, skip: true })), runs: [] };
     if (opts.dict) speak = applyDict(speak, opts.dict);
+    if (opts.eng) {
+      speak = toKorean(speak).replace(/[“‘「『(\[《〈]\s*[”’」』)\]》〉]/g, '').replace(/\s{2,}/g, ' ').trim();
+      return { parts, runs: /[가-힣A-Za-z0-9]/.test(speak) ? [{ text: speak, lang: 'ko' }] : [] };
+    }
     return { parts, runs: langRuns(speak, f.langSwitch) };
   });
 }

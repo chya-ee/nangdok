@@ -1,5 +1,6 @@
 // 낭독 — 논문을 소리 내어 읽어 주는 웹앱
 import { parseFile, parseText, getPdfjs, pdfOpts, loadScript, getZip, LIBS } from './parsers.js';
+import { loadEnglish, englishReady, mostlyEnglish, readWord, toKorean, WORD } from './english.js';
 import { docSymbols } from './mathskip.js';
 import { pdfLines } from './parsers.js';
 import { prepareBlock, chunkForSynth, DEFAULT_FILTERS, matterSkips, noteRefs, noteNumber, noteBody, compileDict, DEFAULT_DICT, looksLikeHeading } from './textproc.js';
@@ -14,12 +15,12 @@ const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 const parseXml = s => new DOMParser().parseFromString(s, 'application/xml');
 const ENGINE_VER = 'st3-v1';
-export const APP_VERSION = '0.9.1';
+export const APP_VERSION = '0.10.0';
 const VOICE_NAMES = { F1: '여성 1', F2: '여성 2', F3: '여성 3', F4: '여성 4', F5: '여성 5', M1: '남성 1', M2: '남성 2', M3: '남성 3', M4: '남성 4', M5: '남성 5' };
 const RATES = [0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5, 1.75, 2.0, 2.5, 3.0];
 
 /* ---------- 설정 ---------- */
-const DEFAULTS = { view: 'both', side: true, sideTab: 'toc', origW: 36, hlColor: 'y', gemKey: '', gemModel: '', gap: 'normal', dict: DEFAULT_DICT, engine: 'supertonic', voice: 'F1', steps: 8, kbps: 48, rate: 1.0, noteMode: 'skip', tableMode: 'skip', fontSize: 18, filters: { ...DEFAULT_FILTERS } };
+const DEFAULTS = { pulipVoice: 'pulip', view: 'both', side: true, sideTab: 'toc', origW: 36, hlColor: 'y', gemKey: '', gemModel: '', gap: 'normal', dict: DEFAULT_DICT, engine: 'supertonic', voice: 'F1', steps: 8, kbps: 48, rate: 1.0, noteMode: 'skip', tableMode: 'skip', fontSize: 18, filters: { ...DEFAULT_FILTERS } };
 let settings = (() => {
   try {
     const s = JSON.parse(localStorage.getItem('nangdok-settings') || '{}');
@@ -57,6 +58,7 @@ function lastStop() {   // 지난번 기록이 '준비됨'이나 '정상 종료'
 }
 
 async function modelCached() {
+  if (isPulip()) try { return !!(await (await caches.open('nangdok-pulip-v1')).match('model/pulip.onnx')); } catch { return false; }
   try { const c = await caches.open('nangdok-model-v1'); for (const f of MODEL_FILES) if (!(await c.match('model/' + f))) return false; return true; }
   catch { return false; }
 }
@@ -71,13 +73,14 @@ window.addEventListener('pagehide', () => diag('앱 닫힘'));
 
 function startWorker() {
   if (worker) return;
-  worker = new Worker('./tts-worker.js', { type: 'module' });
+  const w = worker = new Worker(isPulip() ? './pulip-worker.js' : './tts-worker.js', { type: 'module' });
   worker.onmessage = e => {
+    if (w !== worker) return;   // 엔진을 바꾼 뒤 늦게 온 답
     const m = e.data;
     if (m.type === 'audio') { pending.get(m.id)?.ok({ wav: m.wav, sr: m.sr }); pending.delete(m.id); }
     else if (m.type === 'synth-error') { diag('합성 오류: ' + m.msg); pending.get(m.id)?.fail(new Error(m.msg)); pending.delete(m.id); }
     else if (m.type === 'progress') setModel('downloading', { p: m.p });
-    else if (m.type === 'loading') { diag('모델 불러오기 시작 (' + (useCpu() ? 'CPU' : '그래픽 칩') + ')'); setModel('loading'); }
+    else if (m.type === 'loading') { diag('모델 불러오기 시작 (' + (isPulip() ? '풀잎 · CPU' : useCpu() ? 'CPU' : '그래픽 칩') + ')'); setModel('loading'); }
     else if (m.type === 'stage') { diag(m.s); setModel('loading', { stage: m.s }); }
     else if (m.type === 'ready') { diag('준비됨: ' + m.backend); setModel('ready', { backend: m.backend }); finishLoad(true); }
     else if (m.type === 'need-download') { setModel('need'); finishLoad(false); }
@@ -96,10 +99,11 @@ function engineDied() {
   setModel('idle'); finishLoad(false);
 }
 async function ensureModel() {
-  if (settings.engine !== 'supertonic' || SAFE) return false;
+  if (settings.engine === 'device' || SAFE) return false;
   if (model.state === 'none') await (cachedCheck || Promise.resolve());
   if (model.state === 'ready') return true;
   if (loadPromise) return loadPromise;
+  if (isPulip() && ['need', 'error'].includes(model.state)) { downloadModel(); return loadPromise; }   // 6.6MB라 묻지 않고 받는다
   if (model.state !== 'idle' && model.state !== 'loading') return false;
   loadPromise = new Promise(ok => { loadResolve = ok; });
   startWorker();
@@ -120,20 +124,28 @@ function resetModelEngine() {
   pending.clear(); finishLoad(false);
   if (model.state === 'ready' || model.state === 'loading') setModel('idle');
 }
+// 음성 엔진을 바꾸면 이전 모델을 내리고 새 모델이 있는지 다시 본다
+function switchEngine() {
+  resetModelEngine();
+  model = { state: 'none', backend: null, p: 0 };
+  if (SAFE) { setModel('safe'); return; }
+  renderModelStatus();
+  if (settings.engine !== 'device') { const eng = settings.engine; cachedCheck = modelCached().then(ok => { if (eng === settings.engine && model.state === 'none') setModel(ok ? 'idle' : 'need'); }); }
+}
 function synth(text, lang) {
   return new Promise((ok, fail) => {
     if (!worker) { fail(new Error('음성 엔진이 꺼져 있습니다')); return; }
     const id = ++reqId;
     const timer = setTimeout(() => { if (pending.has(id)) { diag('합성 응답 없음(90초)'); engineDied(); } }, 90000);
     pending.set(id, { ok: v => { clearTimeout(timer); ok(v); }, fail: e => { clearTimeout(timer); fail(e); } });
-    worker.postMessage({ type: 'synth', id, text, lang, voice: settings.voice, steps: settings.steps });
+    worker.postMessage({ type: 'synth', id, text, lang, voice: voiceNow(), steps: settings.steps });
   });
 }
 function synthBatchMsg(items) {
   return new Promise((ok, fail) => {
     const id = ++reqId;
     pending.set(id, { ok, fail });
-    worker.postMessage({ type: 'synthBatch', id, items, voice: settings.voice, steps: settings.steps });
+    worker.postMessage({ type: 'synthBatch', id, items, voice: voiceNow(), steps: settings.steps });
   });
 }
 // 여러 덩어리 합성: 기기에서 배치가 빠르면 길이가 비슷한 것끼리 묶어서 보낸다
@@ -151,13 +163,15 @@ async function synthMany(items) {
 }
 function setModel(state, extra = {}) {
   model = { ...model, state, ...extra };
-  if (state === 'ready' && !settings.stepsUser) {
+  if (state === 'ready' && !isPulip() && !settings.stepsUser) {
     settings.steps = model.backend === 'webgpu' ? 8 : 5; saveSettings();
     $('#setSteps').value = settings.steps; $('#stepsVal').textContent = settings.steps;
   }
   renderModelStatus();
 }
-const useSupertonic = () => settings.engine === 'supertonic' && model.state === 'ready';
+const engineReady = () => settings.engine !== 'device' && model.state === 'ready';
+const isPulip = () => settings.engine === 'pulip';
+const voiceNow = () => isPulip() ? settings.pulipVoice : settings.voice;
 
 /* ---------- 화면 전환 ---------- */
 function show(view) {
@@ -215,6 +229,15 @@ async function addPasted(title, text) {
   openDoc(doc.id);
 }
 
+// 풀잎은 영어 문서를 거의 건너뛰므로 수퍼토닉을 권한다(문서마다 한 번)
+const engAsked = new Set();
+function offerEnglish() {
+  if (engAsked.has(doc.id) || !mostlyEnglish(doc.blocks)) return;
+  engAsked.add(doc.id);
+  if (!confirm('이 문서는 대부분 영어입니다. 풀잎은 세 낱말 이상 이어지는 영어를 건너뜁니다. 수퍼토닉으로 바꾸시겠어요?')) return;
+  settings.engine = 'supertonic'; saveSettings(); switchEngine();
+}
+
 /* ---------- 읽기 계획 ---------- */
 let doc = null, plan = [];
 let cur = { block: 0, sent: 0 };
@@ -224,7 +247,7 @@ const textOf = sent => sent.parts.map(p => p.t).join('');
 
 function buildPlan() {
   const f = settings.filters;
-  const opts = { noteMarks: doc.kind === 'pdf', dict: compileDict(settings.dict), symbols: f.symbol ? docSymbols(doc.blocks) : undefined };
+  const opts = { eng: isPulip(), noteMarks: doc.kind === 'pdf', dict: compileDict(settings.dict), symbols: f.symbol ? docSymbols(doc.blocks) : undefined };
   const mode = settings.noteMode;   // skip | inline | after | tap
   // 각주 모음: 번호 → 본문, 번호 없는 각주는 문단별로
   noteMap = new Map();
@@ -277,6 +300,47 @@ const speakable = i => plan[i] && plan[i].sentences.some(s => s.runs.length);
 // 형광펜·메모 키: 원문 블록 번호 + 문장 내용
 const markKey = (i, si) => { const it = plan[i], s = it && it.sentences[si]; return s && !s.note ? `${it.src}:${hash(textOf(s))}` : null; };
 
+// 풀잎: 영어 낱말에 밑줄을 긋고, 누르면 발음을 고칠 수 있게 한다
+const RE_ENG = new RegExp(`${WORD}(?:[-‐‑]${WORD})*`, 'g');
+function appendWords(sp, t) {
+  let at = 0;
+  for (const m of t.matchAll(RE_ENG)) {
+    if (m[0].length < 2 || /[0-9]/.test(t[m.index - 1] || '') || /[0-9]/.test(t[m.index + m[0].length] || '')) continue;
+    sp.append(t.slice(at, m.index));
+    const w = document.createElement('span'); w.className = 'eng'; w.textContent = m[0]; sp.append(w);
+    at = m.index + m[0].length;
+  }
+  sp.append(t.slice(at));
+}
+let wordAt = null;
+function openWord(el) {
+  const s = el.closest('.sent'), w = el.textContent, mine = (settings.dict || []).find(e => e.from === w);
+  wordAt = { w, i: +s.dataset.i, si: +s.dataset.s };
+  $('#wdWord').textContent = w;
+  const ko = mine ? mine.to : toKorean(w), one = /^[A-Za-zÀ-ɏ'’]+$/.test(w) ? readWord(w) : null;
+  $('#wdKo').value = ko === w ? '' : ko;
+  $('#wdKo').placeholder = ko === w ? '글자 이름으로 읽습니다' : '한글로 적어 주세요';
+  $('#wdFrom').textContent = mine ? '직접 고친 발음입니다.' : ko === w ? '약어라서 글자 이름으로 읽습니다.' : one?.guess ? '사전에 없어 철자로 어림한 발음입니다.' : one?.known ? '이름 목록에 있는 발음입니다.' : '사전에 따른 발음입니다.';
+  $('#wdReset').hidden = !mine;
+  $('#wordDlg').showModal();
+}
+function saveWord(to) {
+  const { w } = wordAt, list = (settings.dict || []).filter(e => e.from !== w);
+  settings.dict = to ? [...list, { from: w, to }] : list;
+  saveSettings(); $('#wordDlg').close(); rebuild();
+  toast(to ? `앞으로 ${w}를 "${to}"로 읽습니다.` : '원래 발음으로 되돌렸습니다.', 2500);
+}
+async function tryWord() {
+  const t = $('#wdKo').value.trim() || wordAt.w;
+  if (playing) pause();
+  const p = new Audio(SILENT); p.play().catch(() => {});   // 아이폰: 누른 순간에 소리 권한을 얻어 둔다
+  try {
+    if (!engineReady()) await ensureModel();
+    const a = await synth(t, 'ko'), u = URL.createObjectURL(new Blob([encodeWav(a.wav, a.sr)], { type: 'audio/wav' }));
+    p.src = u; p.onended = () => URL.revokeObjectURL(u); await p.play();
+  } catch (e) { toast('들어 보기 실패: ' + e.message); }
+}
+
 function renderDoc() {
   const box = $('#content');
   box.innerHTML = '';
@@ -299,6 +363,7 @@ function renderDoc() {
           b.setAttribute('aria-label', `각주 ${b.dataset.n}`);
           sp.appendChild(b);
         } else if (p.skip) { const k2 = document.createElement('span'); k2.className = 'skip'; k2.textContent = p.t; sp.appendChild(k2); }
+        else if (isPulip()) appendWords(sp, p.t);
         else sp.appendChild(document.createTextNode(p.t));
       }
       el.appendChild(sp);
@@ -409,6 +474,7 @@ async function openDoc(id) {
   cur = { block: doc.pos?.block || 0, sent: doc.pos?.sent || 0 };
   hlOnly = null; renderHlOnly();
   rep = null; renderRep();
+  if (isPulip()) { if (!englishReady()) await loadEnglish(); offerEnglish(); }
   buildPlan();
   // 각주 설정이 다른 기기에서 옮겨 온 위치는 원문 문단 번호로 다시 찾는다
   if (doc.pos?.src != null && plan[cur.block]?.src !== doc.pos.src) {
@@ -440,7 +506,7 @@ function hash(str) {
 }
 const GAPS = { short: [0.1, 0.25, 0.45], normal: [0.2, 0.4, 0.55], long: [0.3, 0.55, 0.7] };   // 문장 끝 · 문단 끝 · 제목 뒤
 const gapSet = () => GAPS[settings.gap] || GAPS.normal;
-const unitKey = (i, si) => hash([ENGINE_VER, settings.voice, settings.steps, plan[i].type, (settings.gap || 'normal') === 'long' ? '' : 'gap-' + settings.gap,
+const unitKey = (i, si) => hash([...(isPulip() ? ['pulip-v1', settings.pulipVoice, ''] : [ENGINE_VER, settings.voice, settings.steps]), plan[i].type, (settings.gap || 'normal') === 'long' ? '' : 'gap-' + settings.gap,
   si === lastSpeakableSent(i) ? 'end' : '', JSON.stringify(plan[i].sentences[si].runs)].join('|'));
 const lastSpeakableSent = i => { const ss = plan[i].sentences; for (let k = ss.length - 1; k >= 0; k--) if (ss[k].runs.length) return k; return -1; };
 
@@ -480,7 +546,7 @@ function unitAudio(i, si) {
     const all = new Float32Array(t);
     let o = 0;
     for (const x of pieces) { all.set(x, o); o += x.length; }
-    const blob = new Blob([encodeWav(downsample(all), sr / 2)], { type: 'audio/wav' });
+    const blob = new Blob([sr > 30000 ? encodeWav(downsample(all), sr / 2) : encodeWav(all, sr)], { type: 'audio/wav' });
     const rec = { key, docId, blob };
     await store.putAudio(rec).catch(e => console.warn('저장 실패', e));
     cachedKeys.add(key);
@@ -507,7 +573,7 @@ function dropPrepared() {
 // 다음 문장을 쉬고 있는 플레이어에 넣어 둔다
 async function prepareNext(my) {
   const n = following();
-  if (!n || !useSupertonic()) return;
+  if (!n || !engineReady()) return;
   let rec;
   try { rec = await unitAudio(...n); } catch { return; }
   if (my !== token || !playing) return;
@@ -562,18 +628,19 @@ async function play(fromBlock = cur.block, fromSent = cur.sent) {
   if (rep && (i !== rep.block || (rep.unit === 'sent' && si !== rep.sent))) { rep = null; renderRep(); }   // 다른 곳으로 옮기면 반복을 끝낸다
   highlight(i, si);
   savePos();
-  if (settings.engine === 'supertonic' && ['idle', 'loading', 'none'].includes(model.state)) {
-    setStatus('음성 모델 불러오는 중… (처음 한 번, 잠시 걸립니다)');
+  if (settings.engine !== 'device' && ['idle', 'loading', 'none', ...(isPulip() ? ['need', 'error', 'downloading'] : [])].includes(model.state)) {
+    setStatus(isPulip() ? '풀잎 음성 준비 중…' : '음성 모델 불러오는 중… (처음 한 번, 잠시 걸립니다)');
     await ensureModel();
     if (my !== token) return;
     setStatus('');
   }
+  if (isPulip() && model.state !== 'ready' && !SAFE) { stop(); toast('풀잎 음성을 준비하지 못했습니다. 인터넷 연결을 확인하고 다시 ▶를 눌러 주세요.', 6000); return; }
   if (settings.engine === 'supertonic' && model.state !== 'ready' && !warnedDevice) {
     warnedDevice = true;
     const why = { downloading: '음성 모델을 받는 중이라', need: '음성 모델을 받지 않아서', error: '음성 모델 오류로', safe: '안전 모드라' }[model.state] || '음성 모델이 준비되지 않아';
     toast(`${why} 기기 음성으로 읽습니다. 설정 → 음성 모델에서 확인할 수 있습니다.`, 6000);
   }
-  if (!useSupertonic()) return speakWithDevice(i, si, my);
+  if (!engineReady()) return speakWithDevice(i, si, my);
 
   const cachedAlready = await store.getAudio(unitKey(i, si));
   if (!cachedAlready) setStatus('음성 만드는 중…');
@@ -827,8 +894,8 @@ const fmtLeft = sec => sec < 60 ? '1분 이내' : sec < 3600 ? `약 ${Math.round
 
 // 문서의 모든 문장 음성을 만든다. 이미 만든 문장은 건너뛴다.
 async function runAll(kind) {
-  if (!job && !useSupertonic()) { toast('음성 모델 불러오는 중…', 0); await ensureModel(); toast(''); }
-  if (!useSupertonic()) { toast('먼저 설정에서 음성 모델을 받아 주세요.'); return null; }
+  if (!job && !engineReady()) { toast('음성 모델 불러오는 중…', 0); await ensureModel(); toast(''); }
+  if (!engineReady()) { toast('먼저 설정에서 음성 모델을 받아 주세요.'); return null; }
   if (job) { job.stop = true; return null; }
   const myDoc = doc;
   job = { kind, stop: false };
@@ -882,15 +949,15 @@ function renderPlayBtn() {
 function renderModelStatus() {
   const el = $('#modelStatus'), btn = $('#modelBtn'), bar = $('#modelBar');
   const map = {
-    none: '확인 중…', need: '받지 않음 (지금은 기기 음성으로 읽습니다)',
-    idle: `받아 둠 — ▶를 누르면 불러옵니다 (${useCpu() ? 'CPU' : '그래픽 칩'})`, safe: '안전 모드 — 불러오지 않음',
+    none: '확인 중…', need: isPulip() ? '받지 않음 — ▶를 누르면 저절로 받습니다' : '받지 않음 (지금은 기기 음성으로 읽습니다)',
+    idle: `받아 둠 — ▶를 누르면 불러옵니다 (${isPulip() || useCpu() ? 'CPU' : '그래픽 칩'})`, safe: '안전 모드 — 불러오지 않음',
     downloading: `받는 중 ${Math.round((model.p || 0) * 100)}%`, loading: '불러오는 중… ' + (model.stage || ''),
     ready: `준비됨 (${model.backend === 'webgpu' ? '그래픽 칩' : 'CPU'})`, error: '오류: ' + (model.err || ''),
     crashed: '음성 모델을 쓰다가 앱이 두 번 연달아 멈췄습니다. 지금은 기기 음성으로 읽습니다.',
   };
   el.textContent = map[model.state] || '';
   btn.hidden = !(model.state === 'need' || model.state === 'error' || model.state === 'crashed');
-  btn.textContent = model.state === 'crashed' ? '음성 모델 다시 불러오기' : '음성 모델 받기 (약 190MB, Wi‑Fi 권장)';
+  btn.textContent = model.state === 'crashed' ? '음성 모델 다시 불러오기' : isPulip() ? '풀잎 음성 받기 (6.6MB)' : '음성 모델 받기 (약 190MB, Wi‑Fi 권장)';
   bar.hidden = model.state !== 'downloading';
   bar.value = model.p || 0;
   $('#modelClear').hidden = model.state !== 'ready';
@@ -898,10 +965,21 @@ function renderModelStatus() {
 }
 
 /* ---------- 설정 창 ---------- */
+const PULIP_VOICES = { pulip: '풀잎', seori: '서리', baram: '바람' };
+function fillVoices() {
+  const e = $('#setEngine').value, sel = $('#setVoice'), pulip = e === 'pulip';
+  sel.replaceChildren(...Object.entries(pulip ? PULIP_VOICES : VOICE_NAMES).map(([k, v]) => { const o = document.createElement('option'); o.value = k; o.textContent = pulip ? v : `${v} (${k})`; return o; }));
+  sel.value = pulip ? settings.pulipVoice : settings.voice;
+  sel.closest('label').hidden = e === 'device';
+  $('#setSteps').closest('label').hidden = $('#setGpu').closest('label').hidden = e !== 'supertonic';
+  $('#pulipHint').hidden = !pulip;
+  $('#modelFs').hidden = e === 'device';
+  $('#f_langSwitch').closest('label').hidden = pulip;
+}
 function openSettings() {
   const f = settings.filters;
   $('#setEngine').value = settings.engine;
-  $('#setVoice').value = settings.voice;
+  fillVoices();
   $('#setSteps').value = settings.steps; $('#stepsVal').textContent = settings.steps;
   $('#setNote').value = settings.noteMode;
   $('#setKbps').value = String(settings.kbps);
@@ -916,8 +994,9 @@ function openSettings() {
 }
 function readSettings() {
   const before = JSON.stringify(settings);
-  settings.engine = $('#setEngine').value;
-  settings.voice = $('#setVoice').value;
+  const eng = $('#setEngine').value, engineChanged = eng !== settings.engine;
+  if (engineChanged) { if (job) job.stop = true; if (playing) pause(); settings.engine = eng; switchEngine(); }
+  if ($('#setVoice').value) settings[eng === 'pulip' ? 'pulipVoice' : 'voice'] = $('#setVoice').value;
   if (+$('#setSteps').value !== settings.steps) { settings.steps = +$('#setSteps').value; settings.stepsUser = true; }
   settings.noteMode = $('#setNote').value;
   settings.kbps = +$('#setKbps').value;
@@ -931,21 +1010,29 @@ function readSettings() {
   for (const k of Object.keys(DEFAULT_FILTERS)) { const c = $('#f_' + k); if (c) settings.filters[k] = c.checked; }
   saveSettings();
   if (before !== JSON.stringify(settings) && doc && !$('#reader').hidden) {
-    const wasPlaying = playing;
-    pause();
-    buildPlan(); renderDoc(); highlight(cur.block, cur.sent, true);
-    if (wasPlaying) play();
-    if (keyChanged) startSummaries();
+    if (playing) resumeAfter = true;
+    rebuild(keyChanged);
   }
 }
+// 읽기 계획을 다시 만든다. 풀잎이면 영어 발음 사전을 먼저 불러온다
+let resumeAfter = false;
+async function rebuild(sums = false) {
+  const d = doc; if (playing) resumeAfter = true;
+  pause();
+  if (isPulip() && !englishReady()) await loadEnglish();
+  if (doc !== d || $('#reader').hidden) { resumeAfter = false; return; }
+  buildPlan(); renderDoc(); await loadCachedKeys(); highlight(cur.block, cur.sent, true);
+  if (sums) startSummaries();
+  if (resumeAfter) { resumeAfter = false; play(); }
+}
 async function previewVoice() {
-  if (!useSupertonic()) { toast('음성 모델 불러오는 중…', 0); await ensureModel(); toast(''); }
-  if (!useSupertonic()) { toast('음성 모델을 받은 뒤 미리 들을 수 있습니다.'); return; }
   readSettings();
+  if (!engineReady()) { toast('음성 모델 불러오는 중…', 0); await ensureModel(); toast(''); }
+  if (!engineReady()) { toast('음성 모델을 받은 뒤 미리 들을 수 있습니다.'); return; }
   toast('미리듣기 만드는 중…', 0);
   try {
     const a = await synth('칼롱은 시장이 경제학에 의해 수행된다고 주장한다.', 'ko');
-    const b = await synth('This study examines how audio-assisted reading works.', 'en');
+    const b = isPulip() ? await synth('라투르와 해러웨이는 에스티에스의 대표적인 학자이다.', 'ko') : await synth('This study examines how audio-assisted reading works.', 'en');
     const all = new Float32Array(a.wav.length + b.wav.length + 8000);
     all.set(a.wav); all.set(b.wav, a.wav.length + 8000);
     const u = URL.createObjectURL(new Blob([encodeWav(all, a.sr)], { type: 'audio/wav' }));
@@ -968,7 +1055,7 @@ async function speakAside(text) {
   pause();
   const sents = prepareBlock({ text }, settings.filters, { dict: compileDict(settings.dict) });
   try {
-    if (useSupertonic()) {
+    if (engineReady()) {
       const pieces = [];
       for (const s of sents) for (const r of s.runs) for (const c of chunkForSynth(r.text, r.lang)) {
         const o = await synth(c, r.lang); pieces.push(o.wav, new Float32Array(Math.round(o.sr * 0.25)));
@@ -1329,7 +1416,8 @@ async function exportMp3() {
   if (!recs) return;
   showJob('MP3로 바꾸는 중…');
   const lame = await ensureLame();
-  const enc = new lame.Mp3Encoder(1, 22050, settings.kbps || 48);
+  const rate = recs[0] ? new DataView(await recs[0].blob.slice(24, 28).arrayBuffer()).getUint32(0, true) : 22050;
+  const enc = new lame.Mp3Encoder(1, rate, settings.kbps || 48);
   const out = [];
   for (let k = 0; k < recs.length; k++) {
     const pcm = new Int16Array((await recs[k].blob.arrayBuffer()).slice(44));
@@ -1769,9 +1857,7 @@ function saveDict() {
   settings.dict = $$('#dictRows .dict-row').map(r => ({ from: r.querySelector('.d-from').value.trim(), to: r.querySelector('.d-to').value.trim() })).filter(e => e.from);
   saveSettings();
   if (doc && !$('#reader').hidden) {
-    const wasPlaying = playing; pause();
-    buildPlan(); renderDoc(); highlight(cur.block, cur.sent, true);
-    if (wasPlaying) play();
+    rebuild();
   }
   toast('발음 사전을 저장했습니다. 바뀐 문장은 새로 만들어 읽습니다.', 3000);
 }
@@ -1879,7 +1965,7 @@ function wire() {
       settings.rate = r;
       players.forEach(el => { el.playbackRate = r; });
       renderRate(); saveSettings();
-      if (playing && !useSupertonic()) play(cur.block, cur.sent);
+      if (playing && !engineReady()) play(cur.block, cur.sent);
     };
     $('#rateGrid').appendChild(b);
   }
@@ -1968,6 +2054,12 @@ function wire() {
   $('#tocSkip').onclick = e => { e.preventDefault(); $('#tocDlg').close(); skipSection(); };
   $('#timerBtn').onclick = () => $('#timerDlg').showModal();
   $$('#timerDlg [data-t]').forEach(b => b.onclick = e => { e.preventDefault(); const [k, m] = b.dataset.t.split(':'); setTimer(k === 'off' ? null : k, +m); });
+  $('#wordDlg form').addEventListener('submit', e => { e.preventDefault(); saveWord($('#wdKo').value.trim()); });
+  $('#wdTry').onclick = () => tryWord();
+  $('#wdReset').onclick = () => saveWord('');
+  $('#wdPlay').onclick = () => { const { i, si } = wordAt; $('#wordDlg').close(); leaveHlOnly(); cur = { block: i, sent: si }; unlockAudio(); play(i, si); };
+  $('#wdClose').onclick = () => $('#wordDlg').close();
+  $('#setEngine').addEventListener('change', () => { fillVoices(); readSettings(); });
   $('#dictBtn').onclick = e => { e.preventDefault(); $('#settings').close(); openDict(); };
   $('#dictSave').onclick = e => { e.preventDefault(); saveDict(); $('#dictDlg').close(); };
   $('#dictCancel').onclick = e => { e.preventDefault(); $('#dictDlg').close(); };
@@ -1991,6 +2083,8 @@ function wire() {
     const fn = e.target.closest('.fn');
     if (fn) { e.stopPropagation(); showNote(+fn.dataset.n); return; }
     if (pressed) { pressed = false; return; }
+    const wd = e.target.closest('.eng');
+    if (wd) { openWord(wd); return; }
     const s = e.target.closest('.sent');
     if (!s) return;
     const i = +s.dataset.i, si = +s.dataset.s;

@@ -1,9 +1,9 @@
 // 오프라인용 서비스 워커: 앱 파일과 CDN 라이브러리를 보관
-const VERSION = '0.9.1';
+const VERSION = '0.10.0';
 const SHELL = 'nangdok-shell-' + VERSION;
 const LIB = 'nangdok-lib-v1';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'parsers.js', 'textproc.js', 'engine.js', 'store.js',
-  'tts-worker.js', 'mp3.js', 'changelog.js', 'summarize.js', 'backup.js', 'mathskip.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
+  'tts-worker.js', 'mp3.js', 'changelog.js', 'summarize.js', 'backup.js', 'mathskip.js', 'english.js', 'eng2ko.js', 'names.js', 'pulip-worker.js', 'pulip-g2p.js', 'data/eng-ko.txt', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)));
@@ -37,6 +37,7 @@ self.addEventListener('fetch', e => {
     }));
     return;
   }
+  if (url.origin === location.origin && url.pathname.includes('/models/')) return;   // 모델은 워커가 따로 보관한다
   if (url.origin === location.origin) {
     // 앱 파일: 네트워크 먼저(업데이트 반영), 실패하면 보관본
     e.respondWith(fetch(e.request).then(res => {

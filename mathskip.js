@@ -93,7 +93,7 @@ function fixParticle(word, p) {
 }
 // before: 지금까지 읽을 글, next: 뺀 조각 다음 글 → 이어 붙일 [before, next]
 export function mendAround(before, next, kind) {
-  if (kind === 'math') next = next.replace(/^\s+(?=(이다|이며|이고|이었다)(?![가-힣]))/, '');
+  if (kind !== 'sym') next = next.replace(/^\s+(?=(이다|이며|이고|이었다)(?![가-힣]))/, '');
   const m = RE_PART.exec(next);
   if (!m) return [before, next];
   const head = before.replace(/\s+$/, ''), word = (/[가-힣]+$/.exec(head) || [''])[0];

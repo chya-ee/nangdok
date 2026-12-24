@@ -220,3 +220,6 @@ body.wide .job-bar { bottom: 150px; }
 .orig-pages .orig-sheet canvas { display: block; width: 100%; box-shadow: none; }
 .orig-marks { position: absolute; inset: 0; pointer-events: none; }
 .orig-marks div { position: absolute; background: #ffd84a88; border-radius: 3px; mix-blend-mode: multiply; }
+.eng { border-bottom: 1px dotted color-mix(in srgb, var(--muted) 70%, transparent); cursor: pointer; }
+#wordDlg input { font-size: 16px; }
+#wordDlg .row { display: flex; flex-wrap: wrap; gap: 8px; }

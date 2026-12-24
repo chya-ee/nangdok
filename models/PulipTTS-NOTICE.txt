@@ -1,0 +1,15 @@
+PulipTTS (풀잎TTS)
+
+The PulipTTS model weights, web demo code and inference examples are released
+under the Apache License, Version 2.0. See LICENSE.
+
+The character illustrations are not covered by that license.
+See CHARACTER_ART.md for their terms.
+
+Third-party acknowledgments:
+- The model uses the tiny-voca architecture (Apache-2.0, n4ze3m/tiny-voca).
+- The synthetic training voices were designed from text descriptions with
+  Qwen3-TTS (Apache-2.0, QwenLM/Qwen3-TTS). No recordings or clones of real
+  people were used.
+- The web demo loads ONNX Runtime Web (MIT), Wanted Sans (SIL OFL 1.1) and
+  Hahmlet (SIL OFL 1.1) from public CDNs. They are not bundled here.

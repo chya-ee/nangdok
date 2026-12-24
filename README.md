@@ -7,7 +7,7 @@
 
 - 파일: DOCX · HWPX · PDF(글자가 있는 PDF) · TXT, 붙여넣기
 - 건너뛰기: 수식, 용어 기호(가변자본 v), 괄호 인용, 한자·영어 병기, URL·DOI, 각주 번호, 숫자만 있는 줄, 각주·표(선택)
-- 음성: Supertonic 3(기기 안에서 합성, 오프라인), 예비로 기기 기본 음성
+- 음성: Supertonic 3 또는 풀잎TTS(기기 안에서 합성, 오프라인), 예비로 기기 기본 음성
 - 한국어와 영어 구간을 나눠 각 언어로 읽기
 - 읽는 문장 강조, 문장을 누르면 그 자리부터 읽기, 재생 속도, 이어 듣기, 잠금 화면 조작
 - 각주 4가지: 건너뛰기 / 바로 이어서 / 문단 끝에 / 누를 때만
@@ -34,10 +34,20 @@
 | summarize.js | 문단 요약 |
 | backup.js | 백업 만들기·불러오기 |
 | mathskip.js | 수식·용어 기호 찾기 |
+| pulip-worker.js, pulip-g2p.js | 풀잎TTS 합성, 한국어 발음 변환(PulipTTS 원본) |
+| english.js, eng2ko.js, names.js, data/eng-ko.txt | 풀잎용 영어 → 한글 발음, 학자 이름·개념어 |
 | store.js | 문서·음성 보관(IndexedDB) |
 | sw.js, manifest.webmanifest, icons/ | 설치·오프라인 |
 
 ## 음성 모델
+
+### 풀잎TTS
+
+[풀잎TTS(PulipTTS)](https://github.com/heavyrain39/PulipTTS) v1.0.0, 만든이 heavyrain39, Apache-2.0. 모델 파일과 `pulip-g2p.js`를 고치지 않고 담았습니다. 라이선스와 고지는 `models/`에 있습니다. 캐릭터 그림은 담지 않았습니다.
+
+`data/eng-ko.txt`는 [CMUdict](http://www.speech.cs.cmu.edu/cgi-bin/cmudict)(Carnegie Mellon University)의 발음을 한글로 바꾸고 풀잎TTS의 외래어 표기를 더한 것입니다. 라이선스는 `data/CMUdict-LICENSE.txt`에 있습니다.
+
+### Supertonic 3
 
 처음 한 번 설정에서 "음성 모델 받기"를 누르면 약 190MB를 받아 기기에 보관합니다.
 받는 곳은 두 군데이며, 첫 번째가 안 되면 두 번째로 자동 전환합니다.
